@@ -6917,6 +6917,18 @@ html[data-theme="dark"] #companyModal .comp-mask { background: rgba(0, 0, 0, 0.4
     <!-- 查岗 -->
     <div id="checkInConfirmOverlay"><div class="checkin-confirm-box"><span class="icon-big">?</span><h3 id="checkin-confirm-title">查岗 <span id="checkin-target-name">梦角</span></h3><p id="checkin-confirm-desc">确定要查岗对方正在做什么吗？<br>对方需要回答后才能继续操作。</p><div class="btn-group"><button class="btn-cancel" id="checkin-cancel">取消</button><button class="btn-confirm" id="checkin-confirm">确定查岗</button></div></div></div>
     <div id="checkInAnswerOverlay"><div class="checkin-answer-box"><button class="close-btn-hidden disabled" id="checkin-answer-close" title="无法关闭">✕</button><div class="avatar-circle" id="checkin-answer-avatar"><i class="fas fa-user"></i></div><div class="asker-name" id="checkin-answer-asker">我</div><div class="ask-question">想要知道你在做什么</div><textarea class="answer-input" id="checkin-answer-input" placeholder="请输入你的回答…" maxlength="200"></textarea><div class="answer-timer">剩余 <span class="time" id="checkin-answer-timer">30</span> 秒</div><button class="answer-submit-btn" id="checkin-answer-submit">提交回答</button></div></div>
+    <!-- ===== 照片查岗：强制拍照才能关闭（默认 40 秒） ===== -->
+    <div id="photoCheckinOverlay" style="position:fixed;inset:0;z-index:10020;background:rgba(0,0,0,0.65);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);display:none;align-items:center;justify-content:center;">
+        <div class="checkin-answer-box photo-checkin-box">
+            <div class="avatar-circle" id="photo-checkin-avatar"><i class="fas fa-user"></i></div>
+            <div class="asker-name" id="photo-checkin-asker">梦角</div>
+            <div class="ask-question" id="photo-checkin-question">想要看看你在做什么</div>
+            <div class="answer-timer">剩余 <span class="time" id="photo-checkin-timer">40</span> 秒</div>
+            <button class="answer-submit-btn" id="photo-checkin-btn" type="button"><i class="fas fa-camera"></i> 拍照</button>
+            <div style="font-size:11px;color:var(--text-secondary);opacity:0.7;margin-top:8px;">拍一张照片才能关闭</div>
+            <input type="file" id="photoCheckinInput" accept="image/*" capture="environment" style="display:none">
+        </div>
+    </div>
 
     <!-- ===== 问卷主面板（发起问卷 / 历史问卷 合并入口） ===== -->
     <div class="modal survey-modal" id="surveyModal"><div class="modal-content" style="max-width:560px;max-height:90vh;">
@@ -11475,6 +11487,131 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                 showNotification('✅ 查岗回答已提交', 'success', 2000);
             }
 
+            // ===== 照片查岗 =====
+            // 梦角发起 → 强制弹窗（文案：<名字> 想要看看你在做什么）→ 必须点窗口里的相机拍一张才能关，
+            // 默认 40 秒倒计时（settings.photoCheckinSeconds 可调）。频率随机。
+            let photoCheckinTimer = null;
+            let photoCheckinActive = false;
+            let photoCheckinSecondsLeft = 0;
+
+            function photoCheckinLimit() {
+                const n = numOr(settings.photoCheckinSeconds, 40);
+                return Math.max(5, Math.min(300, n));
+            }
+
+            function startPhotoCheckin() {
+                try {
+                    if (photoCheckinActive) return false;
+                    if (isCheckinActive) return false;
+                    if (callState !== 'idle') return false;
+                    const overlay = document.getElementById('photoCheckinOverlay');
+                    if (!overlay) return false;
+                    const partner = settings.partnerName || '梦角';
+                    photoCheckinActive = true;
+                    document.getElementById('photo-checkin-asker').textContent = partner;
+                    const qEl = document.getElementById('photo-checkin-question');
+                    if (qEl) qEl.textContent = '想要看看你在做什么';
+                    const av = document.getElementById('photo-checkin-avatar');
+                    try {
+                        const src = getCallAvatarSrc();
+                        av.innerHTML = src ? '<img src="' + src + '">' : '<i class="fas fa-user"></i>';
+                    } catch (e) {}
+                    if (photoCheckinTimer) { clearInterval(photoCheckinTimer); photoCheckinTimer = null; }
+                    photoCheckinSecondsLeft = photoCheckinLimit();
+                    const timerEl = document.getElementById('photo-checkin-timer');
+                    if (timerEl) timerEl.textContent = photoCheckinSecondsLeft;
+                    overlay.style.display = 'flex';
+                    addMessage({ sender: 'system', text: partner + ' 发起了照片查岗', type: 'system' });
+                    showNotification(partner + ' 想要看看你在做什么', 'info', 2200);
+                    photoCheckinTimer = setInterval(() => {
+                        photoCheckinSecondsLeft--;
+                        if (timerEl) timerEl.textContent = Math.max(0, photoCheckinSecondsLeft);
+                        if (photoCheckinSecondsLeft > 0) return;
+                        clearInterval(photoCheckinTimer);
+                        photoCheckinTimer = null;
+                        if (!photoCheckinActive) return;
+                        photoCheckinActive = false;
+                        overlay.style.display = 'none';
+                        addMessage({ sender: 'system', text: partner + ' 的照片查岗超时了', type: 'system' });
+                        setTimeout(() => {
+                            try { addMessage({ sender: partner, status: 'received', text: getRandomItem(['算了，不看了', '不给看就不给看吧', '下次再拍给我看']) || '算了，不看了' }); } catch (e) {}
+                        }, 1200);
+                    }, 1000);
+                    return true;
+                } catch (e) { return false; }
+            }
+
+            function closePhotoCheckin() {
+                photoCheckinActive = false;
+                if (photoCheckinTimer) { clearInterval(photoCheckinTimer); photoCheckinTimer = null; }
+                const overlay = document.getElementById('photoCheckinOverlay');
+                if (overlay) overlay.style.display = 'none';
+            }
+
+            function submitPhotoCheckin(dataUrl) {
+                const partner = settings.partnerName || '梦角';
+                closePhotoCheckin();
+                addMessage({ sender: 'user', image: dataUrl, text: '', status: 'sent' });
+                addMessage({ sender: 'system', text: '你拍了一张照片给 ' + partner, type: 'system' });
+                setTimeout(() => {
+                    try {
+                        const line = getRandomItem(['看到了，原来你在忙这个', '哦，是这样啊', '拍得挺好', '好，我看到了', '这张我收下了', '嗯，安心了']);
+                        addMessage({ sender: partner, text: line, status: 'received' });
+                    } catch (e) {}
+                }, 1500 + Math.random() * 2000);
+            }
+
+            function compressCheckinPhoto(dataUrl, cb) {
+                try {
+                    const img = new Image();
+                    img.onload = () => {
+                        try {
+                            const maxSide = 1600;
+                            const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+                            if (!w || !h) { cb(dataUrl); return; }
+                            const k = Math.min(1, maxSide / Math.max(w, h));
+                            if (k >= 1 && dataUrl.length < 700000) { cb(dataUrl); return; }
+                            const cv = document.createElement('canvas');
+                            cv.width = Math.max(1, Math.round(w * k));
+                            cv.height = Math.max(1, Math.round(h * k));
+                            cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+                            const out = cv.toDataURL('image/jpeg', 0.85);
+                            cb(out && out.length < dataUrl.length ? out : dataUrl);
+                        } catch (e) { cb(dataUrl); }
+                    };
+                    img.onerror = () => cb(dataUrl);
+                    img.src = dataUrl;
+                } catch (e) { cb(dataUrl); }
+            }
+
+            function readPhotoCheckinFile(file) {
+                try {
+                    if (!file) return;
+                    if (file.size > MAX_IMAGE_SIZE) { showNotification('图片不能超过10MB', 'error'); return; }
+                    const reader = new FileReader();
+                    reader.onload = (ev) => {
+                        const raw = ev.target.result;
+                        try { compressCheckinPhoto(raw, submitPhotoCheckin); } catch (e) { submitPhotoCheckin(raw); }
+                    };
+                    reader.onerror = () => showNotification('照片读取失败，请重试', 'error');
+                    reader.readAsDataURL(file);
+                } catch (e) {}
+            }
+
+            /* 频率随机：15–40 分钟一次，35% 真发起；只在 App 可见、没被拉黑、没在通话/其它查岗时触发 */
+            let photoCheckinScheduler = null;
+            function schedulePhotoCheckin() {
+                try { if (photoCheckinScheduler) clearTimeout(photoCheckinScheduler); } catch (e) {}
+                const gap = 900000 + Math.random() * 1500000;
+                photoCheckinScheduler = setTimeout(() => {
+                    try {
+                        if (!document.hidden && dataLoaded && !settings.isBlocked && Math.random() < 0.35) startPhotoCheckin();
+                    } catch (e) {}
+                    schedulePhotoCheckin();
+                }, gap);
+                return gap;
+            }
+
             // ===== 视频通话 (简版) =====
             function getCallAvatarSrc() { const img = partnerAvatar.querySelector('img'); return img ? img.src : null; }
 
@@ -13269,6 +13406,21 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                 checkinAnswerClose.addEventListener('click', () => { if (!isCheckinActive) checkinAnswerOverlay
                         .classList.remove('active'); });
 
+                // 照片查岗：窗口里的相机按钮 → 调用系统相机；选到照片才能关窗
+                const photoCheckinBtn = document.getElementById('photo-checkin-btn');
+                const photoCheckinInput = document.getElementById('photoCheckinInput');
+                if (photoCheckinBtn && photoCheckinInput) {
+                    photoCheckinBtn.addEventListener('click', function(e) {
+                        try { e.preventDefault(); } catch (x) {}
+                        try { photoCheckinInput.click(); } catch (x) { showNotification('当前环境不支持拍照', 'error'); }
+                    });
+                    photoCheckinInput.addEventListener('change', function() {
+                        const f = this.files ? this.files[0] : null;
+                        try { this.value = ''; } catch (e) {}
+                        if (f) readPhotoCheckinFile(f);
+                    });
+                }
+
                 blockCancelBtn.addEventListener('click', function() { blockConfirmModal.classList.remove(
                     'active'); });
                 blockConfirmBtn.addEventListener('click', confirmBlock);
@@ -13383,6 +13535,8 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                 try { scheduleNextSteal(); } catch (e) {}
                 // 梦角也会时不时发起问卷（20–50 分钟随机一次）
                 try { schedulePartnerSurvey(); } catch (e) {}
+                // 照片查岗：15–40 分钟随机一次（35% 概率真发起）
+                try { schedulePhotoCheckin(); } catch (e) {}
                 loadPromise.then(() => {
                     dataLoaded = true;   // 真数据已就位，此后允许保存
                     try { restoreStickerSnapshot(); } catch (e) {}
@@ -28625,6 +28779,7 @@ window.avatarLibDebug = { swap: force => avlMaybeSwap(force), data: () => avlDat
             window.__stealAfterSend = maybeStealAfterSend;   // 自检/调试：模拟「刚发完消息」的触发
             window.__openSurveyFlow = openSurveyFlow;        // 自检/调试：按指定模式打开问卷
             window.__partnerSurvey = partnerInitiateSurvey;  // 自检/调试：让梦角发起一份问卷
+            window.__photoCheckin = startPhotoCheckin;       // 自检/调试：立即发起一次照片查岗
             window.scheduleReply = scheduleReply;
             window.showNotification = showNotification;
             // 实时访问器：数组在 loadData / clearAllData 时会整体重新赋值，快照会过时，功能模块需要读到最新的
