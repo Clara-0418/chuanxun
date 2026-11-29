@@ -7903,14 +7903,18 @@ html[data-theme="dark"] #companyModal .comp-mask { background: rgba(0, 0, 0, 0.4
                 fillingSurveyId = null,
                 surveyHistory = [];
             let currentFillData = { surveyId: null, userAnswers: {}, partnerAnswers: {}, userComments: {}, partnerComments: {},
-                partnerCommentSteps: {}, isUserFilled: false, isPartnerFilled: false, phase: 'user_fill', currentStep: 0,
+                partnerCommentSteps: {}, userReplies: {}, partnerReplies: {}, partnerReplySteps: {},
+                isUserFilled: false, isPartnerFilled: false, phase: 'user_fill', currentStep: 0,
                 totalSteps: 0, stepPhase: 'user_answer', mode: 'both' };
             let surveyCommentTimer = null;
             let surveyFillTimer = null;
+            let surveyReplyTimer = null;
             function clearSurveyCommentTimer() { if (surveyCommentTimer) { clearTimeout(surveyCommentTimer);
                     surveyCommentTimer = null; } }
             function clearSurveyFillTimer() { if (surveyFillTimer) { clearTimeout(surveyFillTimer);
                     surveyFillTimer = null; } }
+            function clearSurveyReplyTimer() { if (surveyReplyTimer) { clearTimeout(surveyReplyTimer);
+                    surveyReplyTimer = null; } }
             // 问卷模式：both=一起填 / me_only=我单独填（梦角发起、梦角点评）/ partner_only=梦角单独填（我发起、我点评）
             function surveyModeLabel(mode) {
                 if (mode === 'me_only') return '你单独填写 · 梦角只点评';
@@ -12227,6 +12231,10 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                     userComments: {},
                     partnerComments: {},
                     partnerCommentSteps: {},
+                    // 点评的回复（每人每题限一条）
+                    userReplies: {},
+                    partnerReplies: {},
+                    partnerReplySteps: {},
                     isUserFilled: false,
                     isPartnerFilled: false,
                     phase: 'user_fill',
@@ -12251,6 +12259,8 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                 const total = survey.questions.length;
                 const q = survey.questions[step];
                 if (!q) { showResultPhase(idx); return; }
+
+                clearSurveyReplyTimer();
 
                 const mode = currentFillData.mode || 'both';
                 const partner = settings.partnerName || '梦角';
@@ -12295,8 +12305,21 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
 
                 if (currentFillData.stepPhase === 'done') {
                     html += '<div class="survey-step-result"><div class="result-label">本题已完成</div>';
-                    if (currentFillData.userComments[step]) html += '<div style="font-size:12px;margin-top:4px;">你的点评：' + escapeHtml(currentFillData.userComments[step]) + '</div>';
-                    if (currentFillData.partnerComments[step]) html += '<div style="font-size:12px;margin-top:2px;color:#4A90E2;">' + escapeHtml(partner) + ' 的点评：' + escapeHtml(currentFillData.partnerComments[step]) + '</div>';
+                    if (currentFillData.userComments[step]) {
+                        html += '<div style="font-size:12px;margin-top:4px;">你的点评：' + escapeHtml(currentFillData.userComments[step]) + '</div>';
+                        if (currentFillData.partnerReplies[step]) html += '<div style="font-size:12px;margin-top:2px;color:#4A90E2;">' + escapeHtml(partner) + ' 回复：' + escapeHtml(currentFillData.partnerReplies[step]) + '</div>';
+                    }
+                    if (currentFillData.partnerComments[step]) {
+                        html += '<div style="font-size:12px;margin-top:2px;color:#4A90E2;">' + escapeHtml(partner) + ' 的点评：' + escapeHtml(currentFillData.partnerComments[step]) + '</div>';
+                        if (currentFillData.userReplies[step]) {
+                            html += '<div style="font-size:12px;margin-top:2px;">你的回复：' + escapeHtml(currentFillData.userReplies[step]) + '</div>';
+                        } else if (mode !== 'partner_only') {
+                            // 填答方可以回复对方的点评，每题仅一条
+                            html += '<div style="display:flex;gap:6px;margin-top:8px;align-items:center;">' +
+                                '<input id="stepReplyInput" maxlength="60" placeholder="回复 TA 的点评（限一条）" style="flex:1;min-width:0;padding:7px 10px;border:1px solid var(--border-color);border-radius:8px;background:var(--secondary-bg);color:var(--text-primary);font-size:12px;font-family:var(--font-family);outline:none;">' +
+                                '<button class="btn-secondary" id="stepSubmitReply" style="white-space:nowrap;">回复</button></div>';
+                        }
+                    }
                     html += '</div>';
                 }
 
@@ -12322,6 +12345,7 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                 document.getElementById('stepCancel').addEventListener('click', function() {
                     clearSurveyCommentTimer();
                     clearSurveyFillTimer();
+                    clearSurveyReplyTimer();
                     hideModal(surveyFlowModal);
                     showNotification('已取消问卷', 'info', 1500);
                 });
@@ -12379,6 +12403,24 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                     });
                 }
 
+                // 填答方回复对方的点评（每题限一条）
+                const replyBtn = document.getElementById('stepSubmitReply');
+                if (replyBtn) {
+                    const sendReply = function() {
+                        const inp = document.getElementById('stepReplyInput');
+                        const txt = inp ? inp.value.trim() : '';
+                        if (!txt) { showNotification('先写一句回复', 'warning'); return; }
+                        if (currentFillData.userReplies[step]) { showNotification('这道题已经回复过了', 'info', 1500); return; }
+                        currentFillData.userReplies[step] = txt.slice(0, 60);
+                        renderStep(idx);
+                    };
+                    replyBtn.addEventListener('click', sendReply);
+                    const replyInput = document.getElementById('stepReplyInput');
+                    if (replyInput) replyInput.addEventListener('keydown', function(e) {
+                        if (e.key === 'Enter') { e.preventDefault(); sendReply(); }
+                    });
+                }
+
                 /* 对方单独填：自动逐题作答（1.2–2.6 秒一道），答完才让我点评 */
                 if (currentFillData.stepPhase === 'partner_fill') {
                     clearSurveyFillTimer();
@@ -12409,6 +12451,22 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                         showNotification((settings.partnerName || '梦角') + ' 点评了你：' + comment, 'info', 2000);
                     }, 1800 + Math.random() * 1800);
                 }
+
+                // 我点评了对方的回答 → 对方可以回复我一条（自动生成，每题仅一条）
+                if (currentFillData.stepPhase === 'done' && currentFillData.userComments[step] &&
+                    !currentFillData.partnerReplies[step] && !currentFillData.partnerReplySteps[step]) {
+                    clearSurveyReplyTimer();
+                    surveyReplyTimer = setTimeout(() => {
+                        surveyReplyTimer = null;
+                        if (currentFillData.surveyId !== idx || currentFillData.stepPhase !== 'done') return;
+                        if (currentFillData.partnerReplies[step]) return;
+                        currentFillData.partnerReplySteps[step] = true;
+                        const line = getRandomItem(['嗯，就是这个意思', '被你发现了', '说得对', '你懂我', '下次我注意', '好，记住了']);
+                        currentFillData.partnerReplies[step] = line;
+                        renderStep(idx);
+                        showNotification((settings.partnerName || '梦角') + ' 回复了你的点评：' + line, 'info', 2200);
+                    }, 1600 + Math.random() * 1600);
+                }
             }
 
             function showResultPhase(idx) {
@@ -12434,7 +12492,9 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                     }
                     html += '<div class="survey-result-item"><div class="q-text">' + (qi + 1) + '. ' + escapeHtml(q.text) + '</div><div class="answer-row">' + answers + '</div>';
                     if (userC) html += '<div class="comment-row my-comment"><span class="comment-label">我的点评：</span>' + escapeHtml(userC) + '</div>';
+                    if (currentFillData.partnerReplies[qi]) html += '<div class="comment-row partner-comment"><span class="comment-label">' + escapeHtml(partner) + ' 回复：</span>' + escapeHtml(currentFillData.partnerReplies[qi]) + '</div>';
                     if (partnerC) html += '<div class="comment-row partner-comment"><span class="comment-label">' + escapeHtml(partner) + ' 的点评：</span>' + escapeHtml(partnerC) + '</div>';
+                    if (currentFillData.userReplies[qi]) html += '<div class="comment-row my-comment"><span class="comment-label">我的回复：</span>' + escapeHtml(currentFillData.userReplies[qi]) + '</div>';
                     html += '</div>';
                 });
                 html +=
@@ -12461,7 +12521,9 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                     userAnswer: currentFillData.userAnswers[qi] || '',
                     partnerAnswer: currentFillData.partnerAnswers[qi] || '',
                     userComment: currentFillData.userComments[qi] || '',
-                    partnerComment: currentFillData.partnerComments[qi] || ''
+                    partnerComment: currentFillData.partnerComments[qi] || '',
+                    userReply: currentFillData.userReplies[qi] || '',
+                    partnerReply: currentFillData.partnerReplies[qi] || ''
                 }));
                 const historyItem = {
                     surveyName: survey.name,
@@ -12480,8 +12542,10 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                 renderHistory();
                 clearSurveyCommentTimer();
                 clearSurveyFillTimer();
+                clearSurveyReplyTimer();
                 currentFillData = { surveyId: null, userAnswers: {}, partnerAnswers: {}, userComments: {},
-                    partnerComments: {}, partnerCommentSteps: {}, isUserFilled: false, isPartnerFilled: false, phase: 'done',
+                    partnerComments: {}, partnerCommentSteps: {}, userReplies: {}, partnerReplies: {}, partnerReplySteps: {},
+                    isUserFilled: false, isPartnerFilled: false, phase: 'done',
                     currentStep: 0, totalSteps: 0, stepPhase: 'user_answer', mode: 'both' };
             }
 
@@ -12531,7 +12595,9 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                         else ans = '<span style="color:var(--accent-color);">我：' + escapeHtml(ua || '未选择') + '</span><span style="color:#4A90E2;margin-left:10px;">' + escapeHtml(partner) + '：' + escapeHtml(pa || '未选择') + '</span>';
                         let extra = '';
                         if (uc) extra += '<div style="font-size:11px;color:var(--text-secondary);margin-top:2px;">我的点评：' + escapeHtml(uc) + '</div>';
+                        if (a.partnerReply) extra += '<div style="font-size:11px;color:var(--text-secondary);">' + escapeHtml(partner) + ' 回复：' + escapeHtml(a.partnerReply) + '</div>';
                         if (pc) extra += '<div style="font-size:11px;color:var(--text-secondary);">' + escapeHtml(partner) + ' 的点评：' + escapeHtml(pc) + '</div>';
+                        if (a.userReply) extra += '<div style="font-size:11px;color:var(--text-secondary);">我的回复：' + escapeHtml(a.userReply) + '</div>';
                         return '<div class="qa"><div>• ' + escapeHtml(a.question) + '</div><div style="padding-left:10px;font-size:11px;">' + ans + '</div>' + extra + '</div>';
                     }).join('') : '';
                     // 老记录没有逐题点评，退回整份记录下的两条总结
