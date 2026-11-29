@@ -7090,6 +7090,10 @@ html[data-theme="dark"] #companyModal .comp-mask { background: rgba(0, 0, 0, 0.4
                 </div>
             </div>
             <div class="shop3-fld">
+                <label for="shop3AddCatName">自定义分类（可选）</label>
+                <input type="text" class="shop3-in" id="shop3AddCatName" maxlength="12" autocomplete="off" placeholder="填了就用这个分类名，留空则用上面的分类">
+            </div>
+            <div class="shop3-fld">
                 <label for="shop3AddTags">小标签（用逗号分隔）</label>
                 <input type="text" class="shop3-in" id="shop3AddTags" maxlength="60" autocomplete="off" placeholder="如: 衣物, 新品, 限量">
             </div>
@@ -7337,6 +7341,8 @@ html[data-theme="dark"] #companyModal .comp-mask { background: rgba(0, 0, 0, 0.4
                         <input type="text" class="shop-input shop-w-icon" id="shopAddIcon" maxlength="4" placeholder="图标">
                         <button class="shop-btn shop-btn-primary" data-shop-act="addProduct" type="button" style="flex:1 1 auto;">保存商品</button>
                     </div>
+                    <input type="hidden" id="shopAddDesc">
+                    <input type="hidden" id="shopAddCatName">
                     <div class="shop-tip">图标可留空，会跟随所选类目自动补齐。</div>
                 </div>
                 <div class="shop-grid" id="shopProductGrid"></div>
@@ -7767,13 +7773,13 @@ html[data-theme="dark"] #companyModal .comp-mask { background: rgba(0, 0, 0, 0.4
                 inChatAvatarEnabled: true,
                 inChatAvatarSize: 38,
                 soundVolume: 0.15,
-                momentFreq: 5,
+                momentFreq: 30,          // 梦角发动态间隔（分钟）：5 太吵，默认放到 30
                 momentMinSent: 1,
                 momentMaxSent: 3,
                 momentEnableMulti: true,
                 momentReplyChance: 40,
                 momentLikeChance: 30,
-                momentPostChance: 60, // 每到间隔时间，梦角真正发动态的概率（%）
+                momentPostChance: 35, // 每到间隔时间，梦角真正发动态的概率（%）
                 momentCommentOnMyChance: 35, // 梦角评论「我的动态」的概率（%）
                 momentCommentMin: 1,
                 momentCommentMax: 3,
@@ -7886,10 +7892,29 @@ html[data-theme="dark"] #companyModal .comp-mask { background: rgba(0, 0, 0, 0.4
                 surveyHistory = [];
             let currentFillData = { surveyId: null, userAnswers: {}, partnerAnswers: {}, userComments: {}, partnerComments: {},
                 partnerCommentSteps: {}, isUserFilled: false, isPartnerFilled: false, phase: 'user_fill', currentStep: 0,
-                totalSteps: 0, stepPhase: 'user_answer' };
+                totalSteps: 0, stepPhase: 'user_answer', mode: 'both' };
             let surveyCommentTimer = null;
+            let surveyFillTimer = null;
             function clearSurveyCommentTimer() { if (surveyCommentTimer) { clearTimeout(surveyCommentTimer);
                     surveyCommentTimer = null; } }
+            function clearSurveyFillTimer() { if (surveyFillTimer) { clearTimeout(surveyFillTimer);
+                    surveyFillTimer = null; } }
+            // 问卷模式：both=一起填 / me_only=我单独填（梦角发起、梦角点评）/ partner_only=梦角单独填（我发起、我点评）
+            function surveyModeLabel(mode) {
+                if (mode === 'me_only') return '你单独填写 · 梦角只点评';
+                if (mode === 'partner_only') return '梦角单独填写 · 你只点评';
+                return '一起填写';
+            }
+            function surveyIAmFiller(mode) { return mode === 'both' || mode === 'me_only'; }
+            // 问卷点评文案池：只用有文字内容的字卡 / 颜文字，纯 emoji 当点评没有信息量
+            function surveyCommentPool() {
+                const out = [];
+                const push = (arr) => { (arr || []).forEach(x => { if (typeof x === 'string' && x.trim()) out.push(x); }); };
+                push(customReplies);
+                push(kaomojiReplies);
+                const textful = out.filter(t => /[\u4e00-\u9fa5A-Za-z0-9]/.test(t));
+                return textful.length ? textful : out;
+            }
             let questionOptions = ['是', '不是'];
             const APP_PREFIX = 'CHAT_APP_V13_';
             const MAX_IMAGE_SIZE = 10 * 1024 * 1024;
@@ -8126,6 +8151,8 @@ html[data-theme="dark"] #companyModal .comp-mask { background: rgba(0, 0, 0, 0.4
                             surveyHistory, _v: 14
                         };
                         data.savedAt = Date.now();
+                        // 表情库另外单独存一份（主数据过大写失败时，表情还有兜底）
+                        try { persistStickerSnapshot(); } catch (e) {}
                         // 同步写一份 localStorage 镜像（含图片）：这是"后台被杀"时唯一能恢复的来源。
                         // 写不下时按优先级腾空间：先丢最旧的消息保住图片/设置；实在不行才降级成无图镜像。
                         const __mk = getStorageKey('appData');
@@ -8191,6 +8218,107 @@ html[data-theme="dark"] #companyModal .comp-mask { background: rgba(0, 0, 0, 0.4
             function saveData() {
                 if (saveTimeout) clearTimeout(saveTimeout);
                 saveTimeout = setTimeout(() => { saveTimeout = null; flushSave(); }, 150);
+            }
+
+            /* ===== 表情库独立快照 =====
+               主数据（含全部 base64 图片）会随消息/朋友圈一起变大，一旦超过 localStorage 5MB 配额，
+               整份写入会失败，表情包就会「下次打开全没了」。这里把三个表情数组单独存一份：
+               IndexedDB 存全量（配额大），localStorage 只存能放下的最新若干张做兜底。
+               启动时只做「并集恢复」，永远不删，所以不会把已有表情冲掉。 */
+            let __stickerSig = '';
+            let __stickerRestored = false;
+            function __stickerSignature() {
+                const a = Array.isArray(stickerLibrary) ? stickerLibrary : [];
+                const b = Array.isArray(myStickerLibrary) ? myStickerLibrary : [];
+                const c = Array.isArray(memeReplies) ? memeReplies : [];
+                const tail = function (arr) { return arr.length ? String(arr[arr.length - 1] || '').length : 0; };
+                return [a.length, b.length, c.length, tail(a), tail(b), tail(c)].join('|');
+            }
+            function __dedupeList(arr) {
+                const seen = {}, out = [];
+                if (!Array.isArray(arr)) return out;
+                for (let i = 0; i < arr.length; i++) {
+                    const s = arr[i];
+                    if (typeof s === 'string') { if (!seen[s]) { seen[s] = 1; out.push(s); } } else if (s) { out.push(s); }
+                }
+                return out;
+            }
+            function persistStickerSnapshot(force) {
+                try {
+                    const sig = __stickerSignature();
+                    if (!force && sig === __stickerSig) return Promise.resolve();
+                    __stickerSig = sig;
+                    const payload = {
+                        v: 1,
+                        at: Date.now(),
+                        k: Array.isArray(stickerLibrary) ? stickerLibrary.slice() : [],
+                        m: Array.isArray(myStickerLibrary) ? myStickerLibrary.slice() : [],
+                        r: Array.isArray(memeReplies) ? memeReplies.slice() : []
+                    };
+                    // 1) IndexedDB：完整存（配额远大于 localStorage）
+                    try {
+                        if (typeof localforage !== 'undefined' && localforage && localforage.setItem) {
+                            localforage.setItem(getStorageKey('stickers'), payload).catch(function () {});
+                        }
+                    } catch (e) {}
+                    // 2) localStorage：放不下就按「保留最新的」逐级降级
+                    try {
+                        const k = __dedupeList(payload.k), m = __dedupeList(payload.m), r = __dedupeList(payload.r);
+                        const caps = [0, 60, 30, 12, 4];
+                        const cut = function (arr, cap) { return (cap > 0 && arr.length > cap) ? arr.slice(arr.length - cap) : arr; };
+                        for (let ci = 0; ci < caps.length; ci++) {
+                            const cap = caps[ci];
+                            const body = { v: 1, at: payload.at, trimmed: cap > 0, k: cut(k, cap), m: cut(m, cap), r: cut(r, cap) };
+                            try { window.localStorage.setItem(getStorageKey('stickers'), JSON.stringify(body)); break; } catch (e) {}
+                        }
+                    } catch (e) {}
+                } catch (e) {}
+                return Promise.resolve();
+            }
+            function __unionStickerList(target, items) {
+                let added = 0;
+                if (!Array.isArray(target) || !Array.isArray(items)) return 0;
+                const have = {};
+                for (let i = 0; i < target.length; i++) { if (typeof target[i] === 'string') have[target[i]] = 1; }
+                for (let j = 0; j < items.length; j++) {
+                    const s = items[j];
+                    if (typeof s === 'string' && s && !have[s]) { target.push(s); have[s] = 1; added++; }
+                }
+                return added;
+            }
+            function restoreStickerSnapshot() {
+                if (__stickerRestored) return;
+                __stickerRestored = true;
+                const apply = function (snap) {
+                    if (!snap || typeof snap !== 'object') return 0;
+                    let added = 0;
+                    if (!Array.isArray(stickerLibrary)) stickerLibrary = [];
+                    if (!Array.isArray(myStickerLibrary)) myStickerLibrary = [];
+                    if (!Array.isArray(memeReplies)) memeReplies = [];
+                    added += __unionStickerList(stickerLibrary, snap.k);
+                    added += __unionStickerList(myStickerLibrary, snap.m);
+                    added += __unionStickerList(memeReplies, snap.r);
+                    return added;
+                };
+                const fromLocal = function () {
+                    try { const raw = window.localStorage.getItem(getStorageKey('stickers')); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
+                };
+                const done = function (snap) {
+                    try {
+                        const added = apply(snap) + apply(fromLocal());
+                        if (added > 0) {
+                            saveData();
+                            persistStickerSnapshot(true);
+                            try { renderComboContent('my-sticker'); } catch (e) {}
+                            try { showNotification('已从表情备份恢复 ' + added + ' 个表情', 'success', 3200); } catch (e) {}
+                        }
+                    } catch (e) {}
+                };
+                try {
+                    if (typeof localforage !== 'undefined' && localforage && localforage.getItem) {
+                        localforage.getItem(getStorageKey('stickers')).then(function (snap) { done(snap); }, function () { done(null); });
+                    } else { done(null); }
+                } catch (e) { done(null); }
             }
 
             // 退出 / 切后台 / 被冻结时立刻落盘
@@ -8298,28 +8426,9 @@ html[data-theme="dark"] #companyModal .comp-mask { background: rgba(0, 0, 0, 0.4
                             stickerLibrary = __uniq2;
                         }
                     } catch (e) {}
+                    // 打开时随机偷一次（保留原行为）；之后的偷窃由 scheduleNextSteal() 在聊天期间随机触发
                     try {
-                        if (Math.random() < 0.35) {
-                            var __cands = (messages || []).filter(function (m) {
-                                return m && !m.recalled && typeof m.text === 'string' && !m.image && m.sender !== (settings.partnerName || '\u68a6\u89d2')
-                                    && m.text.trim().length >= 2 && m.text.length <= 30 && m.type !== 'system';
-                            });
-                            if (__cands.length) {
-                                var __pick = __cands[Math.floor(Math.random() * __cands.length)];
-                                if (!Array.isArray(customReplies)) customReplies = [];
-                                if (customReplies.indexOf(__pick.text) < 0) {
-                                    customReplies.push(__pick.text);
-                                    setTimeout(function () {
-                                        try {
-                                            addMessage({ sender: '\u7cfb\u7edf', text: (settings.partnerName || '\u68a6\u89d2') + ' \u5077\u8d70\u4e86\u4f60\u7684\u300c' + __pick.text + '\u300d', type: 'system' });
-                                        } catch (e) {}
-                                    }, 1200);
-                                    setTimeout(function () {
-                                        try { addMessage({ sender: (settings.partnerName || '\u68a6\u89d2'), text: __pick.text }); } catch (e) {}
-                                    }, 3000);
-                                }
-                            }
-                        }
+                        if (Math.random() < 0.35) setTimeout(function () { try { stealUserCard(); } catch (e) {} }, 1500);
                     } catch (e) {}
                         if (Array.isArray(data.momentPosts)) momentPosts = data.momentPosts;
                         if (Array.isArray(data.surveys)) surveys = data.surveys.filter(s => s && Array.isArray(s.questions));
@@ -8335,15 +8444,23 @@ html[data-theme="dark"] #companyModal .comp-mask { background: rgba(0, 0, 0, 0.4
                         if (settings.chatBgOverlay === undefined) settings.chatBgOverlay = 0;
                         if (settings.dynamicIslandAudio === undefined) settings.dynamicIslandAudio = true;
                 if (settings.keepAliveStrong === undefined) settings.keepAliveStrong = true;
-                        if (settings.momentFreq === undefined) settings.momentFreq = 5;
+                        if (settings.momentFreq === undefined) settings.momentFreq = 30;
                         if (settings.momentReplyChance === undefined) settings.momentReplyChance = 40;
                         if (settings.momentLikeChance === undefined) settings.momentLikeChance = 30;
-            if (settings.momentPostChance === undefined) settings.momentPostChance = 60;
+            if (settings.momentPostChance === undefined) settings.momentPostChance = 35;
             if (settings.momentCommentOnMyChance === undefined) settings.momentCommentOnMyChance = 35;
                         if (settings.partnerRedPacketEnabled === undefined) settings.partnerRedPacketEnabled = true;
                         if (settings.partnerRedPacketChance === undefined) settings.partnerRedPacketChance = 12;
                         if (settings.replyDelayMin === undefined) settings.replyDelayMin = 2000;
                         if (settings.replyDelayMax === undefined) settings.replyDelayMax = 6000;
+                        // 朋友圈降噪：老版本默认「5 分钟 / 60% 概率」太吵，用户没动过设置就一次性放宽到 30 分钟 / 35%
+                        try {
+                            if (!settings.momentPaceV && settings.momentFreq === 5 && Number(settings.momentPostChance) === 60) {
+                                settings.momentFreq = 30;
+                                settings.momentPostChance = 35;
+                            }
+                            settings.momentPaceV = 2;
+                        } catch (e) {}
                         // 旧消息补 id（否则引用/收藏/删除找不到对象）
                         messages.forEach((m, i) => { if (!m.id) m.id = 'legacy_' + i + '_' + Math.random().toString(36)
                                 .slice(2, 8); });
@@ -8396,6 +8513,56 @@ html[data-theme="dark"] #companyModal .comp-mask { background: rgba(0, 0, 0, 0.4
                     memeReplies = memeReplies.filter(item => typeof item === 'string' && (item.startsWith('data:') ||
                         item.startsWith('http')));
                 }).catch(e => console.warn('Load error:', e));
+            }
+
+            /* ===== 梦角偷字卡 =====
+               旧实现只写在 loadData() 里：只有打开网站那一瞬间有 35% 概率偷一次，
+               聊天过程中永远不会触发。现在抽成一个函数，打开时偷一次 + 聊天期间随机反复偷。 */
+            let stealTimer = null;
+            let lastStealAt = 0;         // 上一次真的偷成功的时间戳（发消息触发时用它挡住连发刷屏）
+            function stealUserCard() {
+                try {
+                    if (!dataLoaded) return false;
+                    const partner = settings.partnerName || '梦角';
+                    const cands = (messages || []).filter(function (m) {
+                        return m && !m.recalled && typeof m.text === 'string' && !m.image &&
+                            m.sender !== partner && m.sender !== '系统' && m.type !== 'system' &&
+                            m.text.trim().length >= 2 && m.text.length <= 30;
+                    }).filter(function (m) { return customReplies.indexOf(m.text) < 0; });
+                    if (!cands.length) return false;
+                    const pick = cands[Math.floor(Math.random() * cands.length)];
+                    if (!Array.isArray(customReplies)) customReplies = [];
+                    customReplies.push(pick.text);
+                    lastStealAt = Date.now();
+                    saveData();
+                    addMessage({ sender: '系统', text: partner + ' 偷走了你的「' + pick.text + '」', type: 'system' });
+                    setTimeout(function () {
+                        try { addMessage({ sender: partner, text: pick.text }); } catch (e) {}
+                    }, 2000);
+                    return true;
+                } catch (e) { return false; }
+            }
+            /* 刚发完消息更容易被偷：每发一条文字消息有 18% 概率触发，
+               但距离上一次偷成功不足 45 秒时不再触发，避免连发消息被连续薅。 */
+            function maybeStealAfterSend() {
+                try {
+                    if (!dataLoaded || settings.isBlocked) return false;
+                    if (lastStealAt && Date.now() - lastStealAt < 45000) return false;
+                    if (Math.random() >= 0.18) return false;
+                    setTimeout(function () {
+                        try { if (!document.hidden) stealUserCard(); } catch (e) {}
+                    }, 1200 + Math.random() * 2000);
+                    return true;
+                } catch (e) { return false; }
+            }
+            function scheduleNextSteal() {
+                try { if (stealTimer) clearTimeout(stealTimer); } catch (e) {}
+                const gap = 90000 + Math.random() * 300000;   // 1.5–6.5 分钟随机，无冷却
+                stealTimer = setTimeout(function () {
+                    try { if (!document.hidden && dataLoaded) stealUserCard(); } catch (e) {}
+                    scheduleNextSteal();
+                }, gap);
+                return gap;
             }
 
             // ===== 灵动岛音频占位 =====
@@ -9652,6 +9819,8 @@ window.partnerMaybeReact = partnerMaybeReact;
                 messageInput.value = '';
                 messageInput.style.height = '38px';
                 playSound('send');
+                // 刚发完消息：有概率被梦角顺手偷走一句当字卡（带 45 秒保护，不会连发连偷）
+                try { maybeStealAfterSend(); } catch (e) {}
             }
 
             function scheduleReply() {
@@ -10721,6 +10890,13 @@ stickerTapToSend(src, item);
                 featureData = getFeatureDefaults();
                 stickerLibrary = [];
                 myStickerLibrary = [];
+                // 重置时把表情备份也一起清掉，避免下次启动又被「恢复」回来
+                try {
+                    __stickerSig = '';
+                    window.localStorage.removeItem(getStorageKey('stickers'));
+                    if (typeof localforage !== 'undefined' && localforage && localforage.removeItem) localforage.removeItem(getStorageKey('stickers')).catch(function () {});
+                    persistStickerSnapshot(true);
+                } catch (e) {}
                 momentPosts = [];
                 surveys = [];
                 questionOptions = ['是', '不是'];
@@ -11154,8 +11330,13 @@ if (img) { viewImage(img.dataset.src); return; }
                 momentTimer = setInterval(() => {
                     const postChance = Math.max(0, Math.min(100, numOr(settings.momentPostChance, 60)));
                     const commentChance = Math.max(0, Math.min(100, numOr(settings.momentCommentOnMyChance, 35)));
-                    // 到点后按概率决定是否真的发动态
-                    if (Math.random() * 100 < postChance) partnerPublishMoment();
+                    // 到点后按概率决定是否真的发动态（外加两道降噪：距上一条至少 20 分钟、每天最多 8 条）
+                    const partnerPosts = momentPosts.filter(p => p && p.userId === 'partner');
+                    const lastAt = partnerPosts.reduce((m, p) => Math.max(m, Number(p.timestamp) || 0), 0);
+                    const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+                    const todayCount = partnerPosts.filter(p => (Number(p.timestamp) || 0) >= dayStart.getTime()).length;
+                    const cooled = !lastAt || (Date.now() - lastAt) >= 20 * 60 * 1000;
+                    if (cooled && todayCount < 8 && Math.random() * 100 < postChance) partnerPublishMoment();
                     // 再随机挑一条「我的动态」点赞 / 评论
                     const myPosts = momentPosts.filter(p => p.userId === 'me' || !p.userId);
                     if (myPosts.length > 0 && Math.random() < 0.5) {
@@ -11690,16 +11871,19 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                 const container = document.getElementById('surveyList');
                 if (!container) return;
                 if (surveys.length === 0) { container.innerHTML =
-                        `<div style="text-align:center;padding:20px 0;color:var(--text-secondary);opacity:0.6;">还没有问卷，点击「创建问卷」来创建吧 ✦</div>`; return; }
+                        `<div style="text-align:center;padding:20px 0;color:var(--text-secondary);opacity:0.6;">还没有问卷，点击「创建问卷」来创建吧</div>`; return; }
                 container.innerHTML = surveys.map((survey, idx) => {
                     const canDelete = survey.creator === 'me' || !survey.creator;
-                    return `<div class="survey-item" data-idx="${idx}"><div class="survey-question">${escapeHtml(survey.name || '未命名问卷')}</div><div style="font-size:11px;color:var(--text-secondary);">${survey.questions ? survey.questions.length : 0} 个问题 ${survey.enableComment ? '· 💬 互评' : ''}</div><div style="display:flex;gap:4px;margin-top:6px;flex-wrap:wrap;"><button class="modal-btn modal-btn-primary survey-fill-btn" data-idx="${idx}" style="padding:3px 10px;font-size:11px;">填写</button><button class="modal-btn modal-btn-secondary survey-edit-btn" data-idx="${idx}" style="padding:3px 10px;font-size:11px;">编辑</button>${canDelete ? `<button class="modal-btn modal-btn-secondary survey-del-btn" data-idx="${idx}" style="padding:3px 10px;font-size:11px;color:#ef4444;">删除</button>` : ''}</div></div>`;
+                    const extra = survey.enableComment === false ? '' : ' · 可点评';
+                    return `<div class="survey-item" data-idx="${idx}"><div class="survey-question">${escapeHtml(survey.name || '未命名问卷')}</div><div style="font-size:11px;color:var(--text-secondary);">${survey.questions ? survey.questions.length : 0} 个问题${extra}</div><div style="display:flex;gap:4px;margin-top:6px;flex-wrap:wrap;"><button class="modal-btn modal-btn-primary survey-fill-btn" data-idx="${idx}" data-mode="both" style="padding:3px 10px;font-size:11px;">一起填</button><button class="modal-btn modal-btn-primary survey-fill-btn" data-idx="${idx}" data-mode="partner_only" style="padding:3px 10px;font-size:11px;background:#4A90E2;">让 TA 填</button><button class="modal-btn modal-btn-secondary survey-edit-btn" data-idx="${idx}" style="padding:3px 10px;font-size:11px;">编辑</button>${canDelete ? `<button class="modal-btn modal-btn-secondary survey-del-btn" data-idx="${idx}" style="padding:3px 10px;font-size:11px;color:#ef4444;">删除</button>` : ''}</div></div>`;
                 }).join('');
                 container.querySelectorAll('.survey-fill-btn').forEach(btn => { btn.addEventListener('click',
                     function() { const idx = parseInt(this.dataset.idx);
+                        const mode = this.dataset.mode === 'partner_only' ? 'partner_only' : 'both';
                         const sv = surveys[idx];
+                        const kind = mode === 'both' ? '一起做问卷' : '填写你发起的问卷';
                         // 发起问卷前先征得梦角同意（同意后才真正开始填写）
-                        requestPartnerApproval('一起做问卷', sv ? sv.name : '').then(ok => { if (ok) openSurveyFlow(idx); });
+                        requestPartnerApproval(kind, sv ? sv.name : '').then(ok => { if (ok) openSurveyFlow(idx, mode); });
                     }); });
                 container.querySelectorAll('.survey-edit-btn').forEach(btn => { btn.addEventListener('click',
                     function() { const idx = parseInt(this.dataset.idx);
@@ -11798,8 +11982,12 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                     saveData();
                     renderSurveyList();
                     hideModal(modal);
-                    // 发起问卷前先征得梦角同意
-                    requestPartnerApproval('一起做问卷', name).then(ok => { if (ok) openSurveyFlow(editingSurveyId); });
+                    // 发起前先选填写方式，再征得梦角同意
+                    askSurveyMode(name).then(mode => {
+                        if (!mode) return;
+                        const kind = mode === 'both' ? '一起做问卷' : '填写你发起的问卷';
+                        requestPartnerApproval(kind, name).then(ok => { if (ok) openSurveyFlow(editingSurveyId, mode); });
+                    });
                 };
                 showModal(modal);
             }
@@ -11814,12 +12002,12 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                     const timerId = trackTimer(setTimeout(() => {
                         pendingReplyTimers.delete(timerId);
                         if (Math.random() < 0.85) {
-                            addMessage({ sender: name, text: getRandomItem(['好呀，我很想看看你的答案 ✦', '当然可以，开始吧！',
-                                '同意～你先答还是我先答？', '来吧来吧，我已经准备好啦 💗']) || '好呀', status: 'received' });
+                            addMessage({ sender: name, text: getRandomItem(['好呀，我很想看看你的答案', '当然可以，开始吧',
+                                '同意，你先答还是我先答？', '来吧来吧，我已经准备好啦']) || '好呀', status: 'received' });
                             resolve(true);
                         } else {
-                            addMessage({ sender: name, text: getRandomItem(['现在有点忙，晚点再一起做问卷好不好 🥺',
-                                '等我一小会儿，先别开始嘛', '我这边有点事，等下再来～']) || '等一会儿好吗', status: 'received' });
+                            addMessage({ sender: name, text: getRandomItem(['现在有点忙，晚点再做问卷好不好',
+                                '等我一小会儿，先别开始嘛', '我这边有点事，等下再来']) || '等一会儿好吗', status: 'received' });
                             showNotification(`${name} 现在不方便，稍后再试试吧`, 'warning', 2600);
                             resolve(false);
                         }
@@ -11827,11 +12015,74 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                 });
             }
 
-            function openSurveyFlow(idx) {
+            /* 发起时选择：一起填写 / 让对方单独填写（对方填、发起人只点评） */
+            function askSurveyMode(title) {
+                return new Promise(resolve => {
+                    const overlay = document.createElement('div');
+                    overlay.className = 'modal';
+                    overlay.style.cssText = 'display:flex;align-items:center;justify-content:center;z-index:10050;';
+                    overlay.innerHTML = '<div class="modal-content" style="max-width:420px;text-align:center;">' +
+                        '<div class="modal-title" style="justify-content:center;">' + escapeHtml(title || '这份问卷怎么填？') + '</div>' +
+                        '<div style="font-size:12px;color:var(--text-secondary);margin:6px 0 12px;">一起填就各答各的、互相点评；让对方填则 TA 单独作答，你只能看、答完由你逐题点评。</div>' +
+                        '<div style="display:flex;gap:8px;">' +
+                        '<button class="modal-btn modal-btn-primary" data-mode="both" style="flex:1;">一起填写</button>' +
+                        '<button class="modal-btn modal-btn-primary" data-mode="partner_only" style="flex:1;background:#4A90E2;">让 TA 自己填</button>' +
+                        '</div>' +
+                        '<div class="modal-buttons"><button class="modal-btn modal-btn-secondary" data-mode="cancel">取消</button></div>' +
+                        '</div>';
+                    const close = (val) => { try { overlay.remove(); } catch (e) {} resolve(val); };
+                    overlay.addEventListener('click', (ev) => {
+                        const t = ev.target;
+                        const btn = (t && typeof t.closest === 'function') ? t.closest('[data-mode]') : null;
+                        if (btn) { close(btn.getAttribute('data-mode') === 'cancel' ? null : btn.getAttribute('data-mode')); return; }
+                        if (ev.target === overlay) close(null);
+                    });
+                    document.body.appendChild(overlay);
+                });
+            }
+
+            /* 梦角发起问卷：它会自己挑一份已保存的问卷，并在发起时选择「一起填」或「让你单独填」 */
+            let partnerSurveyTimer = null;
+            function partnerInitiateSurvey() {
+                try {
+                    if (!dataLoaded || settings.isBlocked) return false;
+                    if (!Array.isArray(surveys) || surveys.length === 0) return false;
+                    if (surveyFlowModal && surveyFlowModal.style.display === 'flex') return false;   // 正在填，别打断
+                    if (document.getElementById('surveyBuilderModal') && document.getElementById('surveyBuilderModal').style.display === 'flex') return false;
+                    const idx = Math.floor(Math.random() * surveys.length);
+                    const survey = surveys[idx];
+                    if (!survey || !Array.isArray(survey.questions) || !survey.questions.length) return false;
+                    const mode = Math.random() < 0.55 ? 'both' : 'me_only';   // 梦角自己选：一起填 / 让你单独填
+                    const partner = settings.partnerName || '梦角';
+                    addMessage({ sender: 'system', text: partner + ' 发起了一份问卷「' + survey.name + '」', type: 'system' });
+                    setTimeout(function () {
+                        try {
+                            addMessage({ sender: partner, status: 'received',
+                                text: mode === 'both' ? '我发起了一份问卷，一起填吧' : '我发起了一份问卷，你来填，我看你答' });
+                        } catch (e) {}
+                    }, 1200);
+                    setTimeout(function () { try { openSurveyFlow(idx, mode); } catch (e) {} }, 3400);
+                    return true;
+                } catch (e) { return false; }
+            }
+            function schedulePartnerSurvey() {
+                try { if (partnerSurveyTimer) clearTimeout(partnerSurveyTimer); } catch (e) {}
+                const gap = 1200000 + Math.random() * 1800000;   // 20–50 分钟随机一次
+                partnerSurveyTimer = setTimeout(function () {
+                    try {
+                        if (!document.hidden && dataLoaded && Math.random() < 0.45) partnerInitiateSurvey();
+                    } catch (e) {}
+                    schedulePartnerSurvey();
+                }, gap);
+                return gap;
+            }
+
+            function openSurveyFlow(idx, mode) {
                 const survey = surveys[idx];
                 if (!survey) { showNotification('问卷不存在', 'error'); return; }
                 // 确保 enableComment 默认 true
                 if (survey.enableComment === undefined) survey.enableComment = true;
+                const useMode = (mode === 'me_only' || mode === 'partner_only') ? mode : 'both';
                 currentFillData = {
                     surveyId: idx,
                     userAnswers: {},
@@ -11844,11 +12095,14 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                     phase: 'user_fill',
                     currentStep: 0,
                     totalSteps: survey.questions.length,
-                    stepPhase: 'user_answer',
-                    enableComment: survey.enableComment // 显式存储
+                    // 让对方单独填时，先由对方作答，再轮到发起人点评
+                    stepPhase: useMode === 'partner_only' ? 'partner_fill' : 'user_answer',
+                    enableComment: survey.enableComment, // 显式存储
+                    mode: useMode
                 };
                 fillingSurveyId = idx;
                 clearSurveyCommentTimer();
+                clearSurveyFillTimer();
                 surveyFlowModal.style.display = 'flex';
                 renderStep(idx);
             }
@@ -11861,98 +12115,116 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                 const q = survey.questions[step];
                 if (!q) { showResultPhase(idx); return; }
 
-                surveyFlowTitle.textContent = `📝 ${survey.name} · 第 ${step+1}/${total} 题`;
+                const mode = currentFillData.mode || 'both';
+                const partner = settings.partnerName || '梦角';
+                const enableComment = survey.enableComment !== false;
+                const iFill = surveyIAmFiller(mode);   // 我是不是填答的人（对方填时我只能看）
 
-                let html = `<div class="survey-step-wrapper"><div class="step-indicator">📌 第 ${step+1} 题 · 共 ${total} 题</div>`;
-                html += `<div class="question-box"><div class="q-label">${step+1}. ${escapeHtml(q.text)}</div><div class="q-options">`;
-                q.options.forEach((opt, oi) => {
-                    const checked = currentFillData.userAnswers[step] === opt ? 'checked' : '';
-                    html +=
-                        `<label class="${checked ? 'selected' : ''}"><input type="radio" name="step_q_${step}" value="${escapeHtml(opt)}" ${checked}> ${escapeHtml(opt)}</label>`;
+                surveyFlowTitle.textContent = survey.name + ' · 第 ' + (step + 1) + '/' + total + ' 题';
+
+                let html = '<div class="survey-step-wrapper"><div class="step-indicator">第 ' + (step + 1) + ' 题 · 共 ' + total + ' 题 · ' + escapeHtml(surveyModeLabel(mode)) + '</div>';
+                html += '<div class="question-box"><div class="q-label">' + (step + 1) + '. ' + escapeHtml(q.text) + '</div><div class="q-options">';
+                q.options.forEach((opt) => {
+                    if (iFill) {
+                        const checked = currentFillData.userAnswers[step] === opt ? 'checked' : '';
+                        html += '<label class="' + (checked ? 'selected' : '') + '"><input type="radio" name="step_q_' + step + '" value="' + escapeHtml(opt) + '" ' + checked + '> ' + escapeHtml(opt) + '</label>';
+                    } else {
+                        const chosen = currentFillData.partnerAnswers[step] === opt;
+                        html += '<div style="padding:8px 10px;margin:4px 0;border-radius:8px;font-size:13px;border:1px solid var(--border-color);' +
+                            (chosen ? 'border-color:var(--accent-color);color:var(--accent-color);' : 'color:var(--text-secondary);') + '">' +
+                            escapeHtml(opt) + (chosen ? '（TA 选的）' : '') + '</div>';
+                    }
                 });
-                html += `</div></div>`;
+                html += '</div></div>';
 
-                if (currentFillData.partnerAnswers[step]) {
-                    html +=
-                        `<div class="partner-answer-display"><span class="label">🤖 梦角回答：</span> ${escapeHtml(currentFillData.partnerAnswers[step])}</div>`;
+                if (!iFill && currentFillData.partnerAnswers[step]) {
+                    html += '<div class="partner-answer-display"><span class="label">' + escapeHtml(partner) + ' 的回答：</span> ' + escapeHtml(currentFillData.partnerAnswers[step]) + '</div>';
+                }
+                if (mode === 'me_only' && currentFillData.userAnswers[step]) {
+                    html += '<div class="partner-answer-display"><span class="label">你的回答：</span> ' + escapeHtml(currentFillData.userAnswers[step]) + '</div>';
                 }
 
-                const enableComment = survey.enableComment !== false;
+                if (currentFillData.stepPhase === 'partner_fill') {
+                    html += '<div class="comment-section"><div class="comment-label">' + escapeHtml(partner) + ' 正在填写…</div><div style="padding:4px 10px;font-size:12px;color:var(--text-secondary);">这份问卷由 TA 填、你点评，你只能看不能选。</div></div>';
+                }
 
                 if (currentFillData.stepPhase === 'user_comment' && enableComment) {
-                    html +=
-                        `<div class="comment-section"><div class="comment-label">💬 对梦角的选择进行点评</div><textarea id="stepCommentInput" placeholder="输入你的点评…" style="width:100%;padding:6px 10px;border:1px solid var(--border-color);border-radius:6px;background:var(--secondary-bg);color:var(--text-primary);font-family:var(--font-family);font-size:13px;resize:vertical;min-height:40px;outline:none;margin-top:4px;transition:border-color 0.2s;">${escapeHtml(currentFillData.userComments[step] || '')}</textarea></div>`;
+                    html += '<div class="comment-section"><div class="comment-label">点评 ' + escapeHtml(partner) + ' 的回答</div><textarea id="stepCommentInput" placeholder="输入你的点评…" style="width:100%;padding:6px 10px;border:1px solid var(--border-color);border-radius:6px;background:var(--secondary-bg);color:var(--text-primary);font-family:var(--font-family);font-size:13px;resize:vertical;min-height:40px;outline:none;margin-top:4px;">' + escapeHtml(currentFillData.userComments[step] || '') + '</textarea></div>';
                 }
+
                 if (currentFillData.stepPhase === 'partner_comment' && enableComment) {
-                    html +=
-                        `<div class="comment-section" style="border-left-color:#4A90E2;"><div class="comment-label" style="color:#4A90E2;">💬 梦角对你的点评</div><div style="padding:6px 10px;background:var(--secondary-bg);border-radius:6px;font-size:13px;color:var(--text-primary);">${escapeHtml(currentFillData.partnerComments[step] || '（等待梦角点评…）')}</div></div>`;
+                    html += '<div class="comment-section" style="border-left-color:#4A90E2;"><div class="comment-label" style="color:#4A90E2;">' + escapeHtml(partner) + ' 对你的点评</div><div style="padding:6px 10px;background:var(--secondary-bg);border-radius:6px;font-size:13px;color:var(--text-primary);">' + escapeHtml(currentFillData.partnerComments[step] || '（等待点评…）') + '</div></div>';
                 }
 
                 if (currentFillData.stepPhase === 'done') {
-                    html += `<div class="survey-step-result"><div class="result-label">✅ 本环节已完成</div>`;
-                    if (currentFillData.userComments['partner']) html +=
-                        `<div style="font-size:12px;margin-top:4px;">💬 你对梦角：${escapeHtml(currentFillData.userComments['partner'])}</div>`;
-                    if (currentFillData.partnerComments['user']) html +=
-                        `<div style="font-size:12px;margin-top:2px;color:#4A90E2;">💬 梦角对你：${escapeHtml(currentFillData.partnerComments['user'])}</div>`;
-                    html += `</div>`;
+                    html += '<div class="survey-step-result"><div class="result-label">本题已完成</div>';
+                    if (currentFillData.userComments[step]) html += '<div style="font-size:12px;margin-top:4px;">你的点评：' + escapeHtml(currentFillData.userComments[step]) + '</div>';
+                    if (currentFillData.partnerComments[step]) html += '<div style="font-size:12px;margin-top:2px;color:#4A90E2;">' + escapeHtml(partner) + ' 的点评：' + escapeHtml(currentFillData.partnerComments[step]) + '</div>';
+                    html += '</div>';
                 }
 
-                html += `<div class="survey-step-buttons">`;
+                html += '<div class="survey-step-buttons">';
                 if (currentFillData.stepPhase === 'user_answer') {
-                    html += `<button class="btn-primary" id="stepSubmitAnswer">✅ 提交回答</button>`;
+                    html += '<button class="btn-primary" id="stepSubmitAnswer">提交回答</button>';
                 } else if (currentFillData.stepPhase === 'user_comment' && enableComment) {
-                    html += `<button class="btn-primary" id="stepSubmitComment">💬 提交点评</button>`;
-                    html += `<button class="btn-secondary" id="stepSkipComment">⏭️ 跳过</button>`;
+                    html += '<button class="btn-primary" id="stepSubmitComment">提交点评</button>';
+                    html += '<button class="btn-secondary" id="stepSkipComment">跳过</button>';
                 } else if (currentFillData.stepPhase === 'partner_comment' && enableComment) {
-                    html += `<button class="btn-secondary" id="stepWaitPartner" disabled>⏳ 等待梦角点评…</button>`;
+                    html += '<button class="btn-secondary" id="stepWaitPartner" disabled>等待点评…</button>';
+                } else if (currentFillData.stepPhase === 'partner_fill') {
+                    html += '<button class="btn-secondary" id="stepWaitPartner" disabled>等待填写…</button>';
                 } else if (currentFillData.stepPhase === 'done') {
-                    html += `<button class="btn-success" id="stepNext">➡️ 下一题</button>`;
+                    const isLast = step >= total - 1;
+                    html += '<button class="btn-success" id="stepNext">' + (isLast ? '查看结果' : '下一题') + '</button>';
                 }
-                html += `<button class="btn-secondary" id="stepCancel">✕ 取消</button>`;
-                html += `</div></div>`;
+                html += '<button class="btn-secondary" id="stepCancel">取消</button>';
+                html += '</div></div>';
 
                 surveyFlowContent.innerHTML = html;
 
-                document.getElementById('stepCancel').addEventListener('click', function() { clearSurveyCommentTimer();
-                    currentFillData.stepPhase = 'user_answer';
+                document.getElementById('stepCancel').addEventListener('click', function() {
+                    clearSurveyCommentTimer();
+                    clearSurveyFillTimer();
                     hideModal(surveyFlowModal);
-                    showNotification('已取消问卷', 'info', 1500); });
+                    showNotification('已取消问卷', 'info', 1500);
+                });
 
                 const submitBtn = document.getElementById('stepSubmitAnswer');
                 if (submitBtn) {
                     submitBtn.addEventListener('click', function() {
-                        const selected = document.querySelector(`input[name="step_q_${step}"]:checked`);
+                        const selected = document.querySelector('input[name="step_q_' + step + '"]:checked');
                         if (!selected) { showNotification('请选择一个选项', 'warning'); return; }
                         currentFillData.userAnswers[step] = selected.value;
                         const partnerOpt = getRandomItem(q.options);
                         currentFillData.partnerAnswers[step] = partnerOpt;
-                        showNotification(`✅ 已提交，梦角选择了：${partnerOpt}`, 'success', 2000);
-                        const enableCommentLocal = survey.enableComment !== false;
-                        if (enableCommentLocal) {
-                            currentFillData.stepPhase = 'user_comment';
-                            renderStep(idx);
+                        if (mode === 'me_only') {
+                            // 我单独填：答完等梦角点评
+                            currentFillData.stepPhase = enableComment ? 'partner_comment' : 'done';
                         } else {
-                            currentFillData.stepPhase = 'done';
-                            renderStep(idx);
+                            if (enableComment) showNotification('已提交，' + (settings.partnerName || '梦角') + ' 选择了：' + partnerOpt, 'success', 2000);
+                            currentFillData.stepPhase = enableComment ? 'user_comment' : 'done';
                         }
+                        renderStep(idx);
                     });
                 }
 
                 const commentSubmit = document.getElementById('stepSubmitComment');
                 if (commentSubmit) {
                     commentSubmit.addEventListener('click', function() {
-                        const text = document.getElementById('stepCommentInput').value.trim();
-                        if (text) { currentFillData.userComments['partner'] = text; currentFillData.userComments[currentFillData.currentStep] = text; }
+                        const input = document.getElementById('stepCommentInput');
+                        const text = input ? input.value.trim() : '';
+                        if (text) { currentFillData.userComments[step] = text; currentFillData.userComments['partner'] = text; }
                         else showNotification('点评已跳过', 'info', 1500);
-                        currentFillData.stepPhase = 'partner_comment';
-                        renderStep(idx); // 点评的自动生成由 renderStep 内统一调度（避免重复排两个定时器）
+                        // 一起填：我点评完轮到梦角点评我；TA 单独填：点评完这题就结束
+                        currentFillData.stepPhase = mode === 'partner_only' ? 'done' : 'partner_comment';
+                        renderStep(idx);
                     });
                 }
 
                 const skipBtn = document.getElementById('stepSkipComment');
                 if (skipBtn) {
                     skipBtn.addEventListener('click', function() {
-                        currentFillData.stepPhase = 'partner_comment';
+                        currentFillData.stepPhase = mode === 'partner_only' ? 'done' : 'partner_comment';
                         renderStep(idx);
                     });
                 }
@@ -11961,15 +12233,26 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                 if (nextBtn) {
                     nextBtn.addEventListener('click', function() {
                         if (currentFillData.currentStep === currentFillData.totalSteps - 1) {
-                            saveSurveyHistory(idx);
-                            hideModal(surveyFlowModal);
-                            showNotification('🎉 问卷全部完成！', 'success', 3000);
+                            showResultPhase(idx);
                         } else {
                             currentFillData.currentStep++;
-                            currentFillData.stepPhase = 'user_answer';
+                            currentFillData.stepPhase = mode === 'partner_only' ? 'partner_fill' : 'user_answer';
                             renderStep(idx);
                         }
                     });
+                }
+
+                /* 对方单独填：自动逐题作答（1.2–2.6 秒一道），答完才让我点评 */
+                if (currentFillData.stepPhase === 'partner_fill') {
+                    clearSurveyFillTimer();
+                    surveyFillTimer = setTimeout(() => {
+                        surveyFillTimer = null;
+                        if (currentFillData.surveyId !== idx || currentFillData.stepPhase !== 'partner_fill') return;
+                        currentFillData.partnerAnswers[step] = getRandomItem(q.options);
+                        currentFillData.stepPhase = enableComment ? 'user_comment' : 'done';
+                        renderStep(idx);
+                        showNotification((settings.partnerName || '梦角') + ' 答完了第 ' + (step + 1) + ' 题', 'info', 1800);
+                    }, 1200 + Math.random() * 1400);
                 }
 
                 // 如果当前是 partner_comment 且本题还没生成点评，自动生成（按题记录，避免第二题卡住）
@@ -11979,14 +12262,14 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                         surveyCommentTimer = null;
                         // 期间可能已取消/切题/换了问卷，校验后再改状态
                         if (currentFillData.surveyId !== idx || currentFillData.stepPhase !== 'partner_comment') return;
-                        const allPools = [...customReplies, ...kaomojiReplies, ...emojiReplies];
-                        const comment = allPools.length > 0 ? getRandomItem(allPools) : '很有意思的答案 ✦';
+                        const allPools = surveyCommentPool();
+                        const comment = allPools.length > 0 ? getRandomItem(allPools) : '很有意思的答案';
                         currentFillData.partnerCommentSteps[step] = true;
                         currentFillData.partnerComments['user'] = comment;
                         currentFillData.partnerComments[step] = comment;
                         currentFillData.stepPhase = 'done';
                         renderStep(idx);
-                        showNotification(`💬 梦角点评了你：${comment}`, 'info', 2000);
+                        showNotification((settings.partnerName || '梦角') + ' 点评了你：' + comment, 'info', 2000);
                     }, 1800 + Math.random() * 1800);
                 }
             }
@@ -11994,58 +12277,75 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
             function showResultPhase(idx) {
                 const survey = surveys[idx];
                 if (!survey) return;
-                surveyFlowTitle.textContent = `📊 问卷结果：${survey.name}`;
+                const mode = currentFillData.mode || 'both';
+                const partner = settings.partnerName || '梦角';
+                surveyFlowTitle.textContent = '问卷结果：' + survey.name;
                 let html =
-                    `<div style="margin-bottom:10px;padding:6px 12px;background:rgba(46,213,115,0.12);border-radius:6px;font-size:12px;color:#2ed573;">✅ 全部完成！</div>`;
+                    '<div style="margin-bottom:10px;padding:6px 12px;background:rgba(46,213,115,0.12);border-radius:6px;font-size:12px;color:#2ed573;">全部完成 · ' + escapeHtml(surveyModeLabel(mode)) + '</div>';
                 survey.questions.forEach((q, qi) => {
-                    const userAns = currentFillData.userAnswers[qi] || '未选择';
-                    const partnerAns = currentFillData.partnerAnswers[qi] || '未选择';
-                    html +=
-                        `<div class="survey-result-item"><div class="q-text">${qi+1}. ${escapeHtml(q.text)}</div><div class="answer-row"><span class="my-answer">👤 我：${escapeHtml(userAns)}</span><span class="partner-answer">💫 ${escapeHtml(settings.partnerName)}：${escapeHtml(partnerAns)}</span></div></div>`;
+                    const userAns = currentFillData.userAnswers[qi] || '';
+                    const partnerAns = currentFillData.partnerAnswers[qi] || '';
+                    const userC = currentFillData.userComments[qi] || '';
+                    const partnerC = currentFillData.partnerComments[qi] || '';
+                    let answers = '';
+                    if (mode === 'me_only') {
+                        answers = '<span class="my-answer">我：' + escapeHtml(userAns || '未选择') + '</span>';
+                    } else if (mode === 'partner_only') {
+                        answers = '<span class="partner-answer">' + escapeHtml(partner) + '：' + escapeHtml(partnerAns || '未选择') + '</span>';
+                    } else {
+                        answers = '<span class="my-answer">我：' + escapeHtml(userAns || '未选择') + '</span><span class="partner-answer">' + escapeHtml(partner) + '：' + escapeHtml(partnerAns || '未选择') + '</span>';
+                    }
+                    html += '<div class="survey-result-item"><div class="q-text">' + (qi + 1) + '. ' + escapeHtml(q.text) + '</div><div class="answer-row">' + answers + '</div>';
+                    if (userC) html += '<div class="comment-row my-comment"><span class="comment-label">我的点评：</span>' + escapeHtml(userC) + '</div>';
+                    if (partnerC) html += '<div class="comment-row partner-comment"><span class="comment-label">' + escapeHtml(partner) + ' 的点评：</span>' + escapeHtml(partnerC) + '</div>';
+                    html += '</div>';
                 });
-                // 点评只显示一次（原来挂在每道题下面，同一段点评会重复出现）
-                if (currentFillData.userComments['partner']) html +=
-                    `<div class="comment-row my-comment"><span class="comment-label">💬 我对梦角：</span>${escapeHtml(currentFillData.userComments['partner'])}</div>`;
-                if (currentFillData.partnerComments['user']) html +=
-                    `<div class="comment-row partner-comment"><span class="comment-label">💬 梦角对我：</span>${escapeHtml(currentFillData.partnerComments['user'])}</div>`;
                 html +=
-                    `<div class="modal-buttons"><button class="modal-btn modal-btn-primary" id="surveyResultClose">关闭</button></div>`;
+                    '<div class="modal-buttons"><button class="modal-btn modal-btn-primary" id="surveyResultClose">关闭</button></div>';
                 surveyFlowContent.innerHTML = html;
                 surveyFlowButtons.innerHTML = '';
                 // 用 addEventListener 绑定，避免内联 onclick 依赖未暴露的 IIFE 内部函数
                 const closeBtn = document.getElementById('surveyResultClose');
                 if (closeBtn) closeBtn.addEventListener('click', function() {
                     clearSurveyCommentTimer();
+                    clearSurveyFillTimer();
                     saveSurveyHistory(idx);
                     hideModal(surveyFlowModal);
-                    showNotification('🎉 问卷已完成！', 'success', 2000);
+                    showNotification('问卷已完成', 'success', 2000);
                 });
             }
+
 
             function saveSurveyHistory(idx) {
                 const survey = surveys[idx];
                 if (!survey) return;
                 const answers = survey.questions.map((q, qi) => ({
                     question: q.text,
-                    userAnswer: currentFillData.userAnswers[qi] || '未选择',
-                    partnerAnswer: currentFillData.partnerAnswers[qi] || '未选择'
+                    userAnswer: currentFillData.userAnswers[qi] || '',
+                    partnerAnswer: currentFillData.partnerAnswers[qi] || '',
+                    userComment: currentFillData.userComments[qi] || '',
+                    partnerComment: currentFillData.partnerComments[qi] || ''
                 }));
                 const historyItem = {
                     surveyName: survey.name,
+                    mode: currentFillData.mode || 'both',
                     answers: answers,
-                    userComment: currentFillData.userComments[step] || '',
+                    // 原来这里写的是 undefined 变量 step → 抛 ReferenceError，整个保存函数中断，
+                    // 结果「问卷做完了却什么都没存」。点评存在 userComments['partner']。
+                    userComment: currentFillData.userComments['partner'] || '',
                     partnerComment: currentFillData.partnerComments['user'] || '',
                     timestamp: new Date().toISOString(),
-                    from: 'both'
+                    from: (currentFillData.mode === 'me_only') ? 'me' : (currentFillData.mode === 'partner_only' ? 'partner' : 'both')
                 };
                 surveyHistory.push(historyItem);
                 if (surveyHistory.length > 200) surveyHistory = surveyHistory.slice(-200); // 历史不无限增长
                 saveData();
                 renderHistory();
                 clearSurveyCommentTimer();
+                clearSurveyFillTimer();
                 currentFillData = { surveyId: null, userAnswers: {}, partnerAnswers: {}, userComments: {},
                     partnerComments: {}, partnerCommentSteps: {}, isUserFilled: false, isPartnerFilled: false, phase: 'done',
-                    currentStep: 0, totalSteps: 0, stepPhase: 'user_answer' };
+                    currentStep: 0, totalSteps: 0, stepPhase: 'user_answer', mode: 'both' };
             }
 
             function saveSurveyBuilder() {
@@ -12083,12 +12383,28 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                 if (surveyHistory.length === 0) { container.innerHTML =
                         `<div style="text-align:center;padding:20px 0;color:var(--text-secondary);opacity:0.6;">暂无历史问卷记录</div>`; return; }
                 container.innerHTML = surveyHistory.slice().reverse().map(entry => {
-                    const answersHtml = entry.answers ? entry.answers.map(a => `<div class="qa"><div>• ${escapeHtml(a.question)}</div><div style="padding-left:10px;font-size:11px;"><span style="color:var(--accent-color);">我：${escapeHtml(a.userAnswer || '未选择')}</span><span style="color:#4A90E2;margin-left:10px;">梦角：${escapeHtml(a.partnerAnswer || '未选择')}</span></div></div>`).join('') : '';
-                    // 点评在整份记录下只显示一次（原先在每道题里重复渲染）
-                    const commentsHtml = (entry.userComment ? `<div style="padding-left:10px;font-size:11px;color:var(--text-secondary);">💬 我对梦角：${escapeHtml(entry.userComment)}</div>` : '') +
-                        (entry.partnerComment ? `<div style="padding-left:10px;font-size:11px;color:var(--text-secondary);">💬 梦角对我：${escapeHtml(entry.partnerComment)}</div>` : '');
-                    const fromLabel = entry.from === 'me' ? '我' : entry.from === 'partner' ? escapeHtml(settings.partnerName) : '双方';
-                    return `<div class="survey-history-item"><div class="h-title">📋 ${escapeHtml(entry.surveyName)}</div><div class="h-meta">${fromLabel} · ${new Date(entry.timestamp).toLocaleString('zh-CN')}</div><div class="h-answers">${answersHtml}${commentsHtml}</div></div>`;
+                    const mode = entry.mode || 'both';
+                    const partner = settings.partnerName || '梦角';
+                    const answersHtml = entry.answers ? entry.answers.map(a => {
+                        const ua = a.userAnswer || '', pa = a.partnerAnswer || '';
+                        const uc = a.userComment || '', pc = a.partnerComment || '';
+                        let ans = '';
+                        if (mode === 'me_only') ans = '<span style="color:var(--accent-color);">我：' + escapeHtml(ua || '未选择') + '</span>';
+                        else if (mode === 'partner_only') ans = '<span style="color:#4A90E2;">' + escapeHtml(partner) + '：' + escapeHtml(pa || '未选择') + '</span>';
+                        else ans = '<span style="color:var(--accent-color);">我：' + escapeHtml(ua || '未选择') + '</span><span style="color:#4A90E2;margin-left:10px;">' + escapeHtml(partner) + '：' + escapeHtml(pa || '未选择') + '</span>';
+                        let extra = '';
+                        if (uc) extra += '<div style="font-size:11px;color:var(--text-secondary);margin-top:2px;">我的点评：' + escapeHtml(uc) + '</div>';
+                        if (pc) extra += '<div style="font-size:11px;color:var(--text-secondary);">' + escapeHtml(partner) + ' 的点评：' + escapeHtml(pc) + '</div>';
+                        return '<div class="qa"><div>• ' + escapeHtml(a.question) + '</div><div style="padding-left:10px;font-size:11px;">' + ans + '</div>' + extra + '</div>';
+                    }).join('') : '';
+                    // 老记录没有逐题点评，退回整份记录下的两条总结
+                    let commentsHtml = '';
+                    if (!(entry.answers || []).some(a => a.userComment || a.partnerComment)) {
+                        commentsHtml = (entry.userComment ? '<div style="padding-left:10px;font-size:11px;color:var(--text-secondary);">我的点评：' + escapeHtml(entry.userComment) + '</div>' : '') +
+                            (entry.partnerComment ? '<div style="padding-left:10px;font-size:11px;color:var(--text-secondary);">' + escapeHtml(partner) + ' 的点评：' + escapeHtml(entry.partnerComment) + '</div>' : '');
+                    }
+                    const fromLabel = mode === 'me_only' ? '我填写' : (mode === 'partner_only' ? escapeHtml(partner) + ' 填写' : '双方填写');
+                    return '<div class="survey-history-item"><div class="h-title">' + escapeHtml(entry.surveyName) + '</div><div class="h-meta">' + fromLabel + ' · ' + new Date(entry.timestamp).toLocaleString('zh-CN') + '</div><div class="h-answers">' + answersHtml + commentsHtml + '</div></div>';
                 }
                 ).join('');
             }
@@ -13063,8 +13379,13 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                 };
 
                 const loadPromise = loadData();
+                // 聊天期间也要偷字卡：起一个随机间隔的调度器（打开时的那次由 loadData 内部触发）
+                try { scheduleNextSteal(); } catch (e) {}
+                // 梦角也会时不时发起问卷（20–50 分钟随机一次）
+                try { schedulePartnerSurvey(); } catch (e) {}
                 loadPromise.then(() => {
                     dataLoaded = true;   // 真数据已就位，此后允许保存
+                    try { restoreStickerSnapshot(); } catch (e) {}
                     if (!uiBooted) { bootUI(); return; }
                     // 本次会话已产生新数据：迟到的存档不能覆盖（否则'聊着聊着消息没了'）
                     if (sessionDirty) { storageSlow = false; try { showNotification('本次会话已有新数据，已保留当前内容', 'info', 2600); } catch (e) {} updateStatusChip(); return; }
@@ -13096,6 +13417,7 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                     // 只有镜像里确实有数据才允许保存；镜像为空说明存储不可用，绝不能保存（否则空白覆盖真数据）
                     try { var __mchk = readLocalMirror(); dataLoaded = !!(__mchk && Array.isArray(__mchk.messages) && __mchk.messages.length > 0); } catch (e) { dataLoaded = false; }
                     if (!dataLoaded) { try { showNotification('存储异常：为避免覆盖旧数据，本次不保存。请完全关闭后重开', 'warning', 6000); } catch (e) {} }
+                    try { restoreStickerSnapshot(); } catch (e) {}
                     bootUI();
                     // 兜底路径也要启动这些定时器（否则后台保活/朋友圈自动更新/他的手机刷新整场不工作）
                     try { if (typeof startMomentTimer === 'function') startMomentTimer(); } catch (e) {}
@@ -18977,10 +19299,20 @@ w.specFeatureInternal = {
             var icon = String(((document.getElementById('shop3AddIcon') || {}).value) || '').trim() || '🎁';
             var catEl = document.getElementById('shop3AddCat');
             var cat = catEl && catEl.value ? String(catEl.value) : '推荐';
-            list.push({
+            var descEl = document.getElementById('shop3AddDesc');
+            var desc = descEl ? String(descEl.value || '').trim().slice(0, 200) : '';
+            var tagsEl = document.getElementById('shop3AddTags');
+            var tags = tagsEl ? String(tagsEl.value || '').split(/[,，、]/).map(function (x) { return String(x || '').trim().slice(0, 8); }).filter(Boolean).slice(0, 6) : [];
+            var catNameEl = document.getElementById('shop3AddCatName');
+            var catName = catNameEl ? String(catNameEl.value || '').trim().slice(0, 12) : '';
+            var item = {
                 id: 'p_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
                 name: name, price: price, icon: icon, cat: cat, custom: true, createdAt: Date.now()
-            });
+            };
+            if (desc) item.desc = desc;
+            if (tags.length) item.tags = tags;
+            if (catName) item.catName = catName;
+            list.push(item);
             try { if (typeof window.saveData === 'function') window.saveData(); } catch (e) {}
             try { if (window.shop2Internal && typeof window.shop2Internal.render === 'function') window.shop2Internal.render(); } catch (e) {}
             try { window.showNotification('商品已上架', 'success', 2200); } catch (e) {}
@@ -19147,6 +19479,9 @@ w.specFeatureInternal = {
             if (el.price) setOld('shop2AddPrice', el.price.value);
             if (el.cat) setOld('shop2AddCat', el.cat.value);
             if (el.icon) setOld('shop2AddIcon', cap(el.icon.value, 4));
+            // 简介 / 自定义分类：同步进原隐藏表单，原保存路径也能一并落库
+            if (el.desc) setOld('shopAddDesc', s(el.desc.value));
+            if (el.catName) setOld('shopAddCatName', s(el.catName.value));
         } finally { suppress = false; }
     }
     // 原 → 新：原表单被程序改写（例如保存后清空、类目补齐）时同步回来
@@ -19348,6 +19683,7 @@ w.specFeatureInternal = {
         if (p.desc) best.desc = p.desc;
         if (p.tags.length) best.tags = p.tags;
         if (p.specs.length) best.specs = p.specs;
+        if (p.catName) best.catName = p.catName;
         try { if (typeof window.saveData === 'function') window.saveData(); } catch (e) {}
         try { if (shop2() && typeof shop2().render === 'function') shop2().render(); } catch (e) {}
         return true;
@@ -19362,6 +19698,7 @@ w.specFeatureInternal = {
             desc: cap(el.desc ? el.desc.value : '', 200),
             tags: tags,
             specs: collectSpecs(),
+            catName: cap(el.catName ? el.catName.value : '', 12),
             iconFull: iconDraft || s(el.icon ? el.icon.value : '').trim(),
             at: Date.now()
         };
@@ -19396,6 +19733,7 @@ w.specFeatureInternal = {
             if (el.icon) el.icon.value = '';
             if (el.tags) el.tags.value = '';
             if (el.desc) el.desc.value = '';
+            if (el.catName) el.catName.value = '';
             try { if (shop2() && typeof shop2().render === 'function') shop2().render(); } catch (e) {}
             notify3('已添加商品：' + name, 'success');
         } else {
@@ -19430,6 +19768,11 @@ w.specFeatureInternal = {
             p[0].addEventListener('change', pushValues);
         });
         if (el.cat) el.cat.addEventListener('change', pushValues);
+        [el.desc, el.catName].forEach(function (n) {
+            if (!n) return;
+            n.addEventListener('input', pushValues);
+            n.addEventListener('change', pushValues);
+        });
         if (el.icon) {
             el.icon.addEventListener('input', function () { iconDraft = ''; refreshIconPrev(); });
         }
@@ -19457,6 +19800,7 @@ w.specFeatureInternal = {
         if (!el.layer) return false;
         el.name = byId('shop3AddName'); el.price = byId('shop3AddPrice'); el.cat = byId('shop3AddCat');
         el.tags = byId('shop3AddTags'); el.icon = byId('shop3AddIcon'); el.desc = byId('shop3AddDesc');
+        el.catName = byId('shop3AddCatName');
         el.prev = byId('shop3IconPrev');
         buildCatOptions();
         refreshIconPrev();
@@ -20801,13 +21145,17 @@ w.specFeatureInternal = {
         return shopData();
     }
     function catName(id) {
+        const raw = String(id === null || id === undefined ? '' : id);
+        if (raw.indexOf('n:') === 0) return raw.slice(2) || '其它';
         const list = catList();
-        for (let i = 0; i < list.length; i++) { if (list[i].id === id) return list[i].name; }
+        for (let i = 0; i < list.length; i++) { if (list[i].id === raw) return list[i].name; }
         return '其它';
     }
     function catIcon(id) {
+        const raw = String(id === null || id === undefined ? '' : id);
+        if (raw.indexOf('n:') === 0) return '✦';
         const list = catList();
-        for (let i = 0; i < list.length; i++) { if (list[i].id === id) return list[i].icon || ''; }
+        for (let i = 0; i < list.length; i++) { if (list[i].id === raw) return list[i].icon || ''; }
         return '';
     }
     // 类目表：优先读原模块的（保持同一份），读不到用兜底表
@@ -20822,6 +21170,24 @@ w.specFeatureInternal = {
         }
         return l.filter(c => c && typeof c === 'object').map(c => ({ id: e(c.id), name: e(c.name), icon: e(c.icon) }));
     }
+    // 完整类目列表 = 内置类目 + 用户自建分类（来自商品上保存的 catName，id 记作 n:名字）
+    function catListAll() {
+        const out = catList();
+        try {
+            const seen = {};
+            out.forEach(c => { seen[c.id] = 1; });
+            const list = shopData().products || [];
+            list.forEach(p => {
+                const n = txt(p && p.catName, 12);
+                if (!n) return;
+                const id = 'n:' + n;
+                if (seen[id]) return;
+                seen[id] = 1;
+                out.push({ id: id, name: n, icon: txt(p.icon, 4) || '✦' });
+            });
+        } catch (err) {}
+        return out;
+    }
     function findProduct(id) { return shopData().products.filter(p => p && p.id === id)[0] || null; }
     function normProduct(p) {
         if (!p || typeof p !== 'object') return null;
@@ -20829,14 +21195,18 @@ w.specFeatureInternal = {
         if (!name) return null;
         const catId = e(p.cat) || 'other';
         return { id: e(p.id), name: name, price: Number(p.price) || 0, cat: catId,
-            icon: txt(p.icon, 4) || catIcon(catId), preset: p.preset === true, createdAt: intOf(p.createdAt, 0) };
+            icon: txt(p.icon, 4) || catIcon(catId), preset: p.preset === true, createdAt: intOf(p.createdAt, 0),
+            // 自定义简介 / 分类 / 标签：原样透传，卡片与详情才显示得出来
+            desc: txt(p.desc, 200) || '', catName: txt(p.catName, 12) || '',
+            tags: Array.isArray(p.tags) ? p.tags.map(x => txt(x, 8)).filter(Boolean).slice(0, 6) : [] };
     }
     function productList() {
         return shopData().products.map(normProduct).filter(Boolean);
     }
     function isNew(p) { return p.preset !== true && p.createdAt > 0 && (Date.now() - p.createdAt) < 7 * 864e5; }
     function tagsOf(p) {
-        const out = [catName(p.cat)];
+        const out = [p.catName || catName(p.cat)];
+        if (Array.isArray(p.tags)) p.tags.forEach(t => { if (t && out.indexOf(t) < 0) out.push(t); });
         if (p.preset !== true) out.push('自建');
         if (isNew(p)) out.push('新品');
         return out.filter(Boolean).slice(0, 3);
@@ -21129,8 +21499,13 @@ w.specFeatureInternal = {
     function visibleProducts() {
         const list = productList();
         const kw = q.toLowerCase();
-        return list.filter(p => tabMatch(p) && (cat === 'all' || p.cat === cat) &&
-            (!kw || (p.name + ' ' + catName(p.cat)).toLowerCase().indexOf(kw) >= 0));
+        const inCat = function (p) {
+            if (cat === 'all') return true;
+            if (cat.indexOf('n:') === 0) return (p.catName || '') === cat.slice(2);
+            return p.cat === cat;
+        };
+        return list.filter(p => tabMatch(p) && inCat(p) &&
+            (!kw || (p.name + ' ' + (p.catName || '') + ' ' + catName(p.cat)).toLowerCase().indexOf(kw) >= 0));
     }
     function filteredOrders() {
         const list = orderRecords();
@@ -21138,7 +21513,7 @@ w.specFeatureInternal = {
     }
     function renderCats() {
         if (!catsEl) return;
-        catsEl.innerHTML = catList().map(c => '<button class="shop2-cat' + (cat === c.id ? ' active' : '') +
+        catsEl.innerHTML = catListAll().map(c => '<button class="shop2-cat' + (cat === c.id ? ' active' : '') +
             '" type="button" data-shop2-act="cat" data-shop2-cat="' + esc(c.id) + '">' + esc(c.name) + '</button>').join('');
     }
     function renderGrid() {
@@ -21159,7 +21534,7 @@ w.specFeatureInternal = {
                 '<div class="shop2-card-body">' +
                 '<div class="shop2-card-tags">' + tags + '</div>' +
                 '<div class="shop2-card-name">' + esc(p.name) + '</div>' +
-                '<div class="shop2-card-desc">' + esc(descOf(p)) + '</div>' +
+                '<div class="shop2-card-desc">' + esc(p.desc || descOf(p)) + '</div>' +
                 '<div class="shop2-card-foot"><span class="shop2-price">' + esc(priceOf(p)) + '</span>' +
                 '<button class="shop2-round-plus" type="button" data-shop2-act="quickadd" data-shop2-i="' + esc(String(idx)) + '" aria-label="加入购物车">+</button>' +
                 '</div></div></div>';
@@ -21268,7 +21643,7 @@ w.specFeatureInternal = {
         return '<div class="shop2-hero"><span class="shop2-hero-icon">' + esc(p.icon) + '</span></div>' +
             '<div class="shop2-sheet-name">' + esc(p.name) + '</div>' +
             '<div class="shop2-sheet-tags">' + tags + '</div>' +
-            '<div class="shop2-sheet-desc">' + esc(descOf(p)) + '</div>' +
+            '<div class="shop2-sheet-desc">' + esc(p.desc || descOf(p)) + '</div>' +
             '<div class="shop2-sheet-price" id="shop2DetailPrice">' + esc(priceOf(p)) + '</div>' +
             '<div class="shop2-fld"><div class="shop2-fld-title">尺码</div><div class="shop2-opts" id="shop2Sizes">' + sizes + '</div></div>' +
             '<div class="shop2-fld"><div class="shop2-fld-title">数量</div><div class="shop2-steprow">' +
@@ -27353,9 +27728,27 @@ window.avatarLibDebug = { swap: force => avlMaybeSwap(force), data: () => avlDat
         if (!name) return null;
         const preset = raw.preset === true;
         const catId = catOf(raw.cat).id;
-        return { id: text(raw.id, 40) || uid(preset ? 'shop_p' : 'shop_c'), name: name, price: normPrice(raw.price),
+        const p = { id: text(raw.id, 40) || uid(preset ? 'shop_p' : 'shop_c'), name: name, price: normPrice(raw.price),
             cat: catId, icon: text(raw.icon, 4) || catOf(catId).icon, preset: preset,
             custom: preset ? false : (raw.custom === true || !preset), createdAt: intOr(raw.createdAt, Date.now()) };
+        /* 自定义字段必须原样保住：shopData() 每次读取都会走一遍归一，
+           以前这里只白名单 6 个字段，于是「简介 / 小标签 / 规格 / 自定义分类」一保存就被抹掉。 */
+        const desc = text(raw.desc, 200);
+        if (desc) p.desc = desc;
+        const catName = text(raw.catName, 12);
+        if (catName) p.catName = catName;
+        if (Array.isArray(raw.tags)) {
+            const tags = raw.tags.map(x => text(x, 8)).filter(Boolean).slice(0, 6);
+            if (tags.length) p.tags = tags;
+        }
+        if (Array.isArray(raw.specs)) {
+            const specs = raw.specs.filter(x => x && typeof x === 'object').map(x => ({
+                name: text(x.name, 12),
+                options: Array.isArray(x.options) ? x.options.map(o => text(o, 12)).filter(Boolean).slice(0, 8) : []
+            })).filter(x => x.name || x.options.length).slice(0, 6);
+            if (specs.length) p.specs = specs;
+        }
+        return p;
     }
 
     function shopNormCartItem(raw) {
@@ -28021,10 +28414,17 @@ window.avatarLibDebug = { swap: force => avlMaybeSwap(force), data: () => avlDat
                 const name = text(nameInput ? nameInput.value : '', 24);
                 if (!name) { notify('先给商品起个名字', 'error'); if (nameInput) nameInput.focus(); break; }
                 const catId = catOf(catInput ? catInput.value : 'other').id;
-                shopData().products.push({ id: uid('shop_c'), name: name,
+                const descInput = el('shopAddDesc');
+                const catNameInput = el('shopAddCatName');
+                const newProduct = { id: uid('shop_c'), name: name,
                     price: normPrice(priceInput ? priceInput.value : 0), cat: catId,
                     icon: text(iconInput ? iconInput.value : '', 4) || catOf(catId).icon,
-                    preset: false, custom: true, createdAt: Date.now() });
+                    preset: false, custom: true, createdAt: Date.now() };
+                const descVal = text(descInput ? descInput.value : '', 200);
+                if (descVal) newProduct.desc = descVal;
+                const catNameVal = text(catNameInput ? catNameInput.value : '', 12);
+                if (catNameVal) newProduct.catName = catNameVal;
+                shopData().products.push(newProduct);
                 if (nameInput) nameInput.value = '';
                 if (priceInput) priceInput.value = '';
                 if (iconInput) iconInput.value = '';
@@ -28221,13 +28621,35 @@ window.avatarLibDebug = { swap: force => avlMaybeSwap(force), data: () => avlDat
                 updateReplyPreview(); };
             window.sendMessage = sendMessage;
             window.addMessage = addMessage;
+            window.__tryStealCard = stealUserCard;   // 自检/调试：可手动触发一次偷字卡
+            window.__stealAfterSend = maybeStealAfterSend;   // 自检/调试：模拟「刚发完消息」的触发
+            window.__openSurveyFlow = openSurveyFlow;        // 自检/调试：按指定模式打开问卷
+            window.__partnerSurvey = partnerInitiateSurvey;  // 自检/调试：让梦角发起一份问卷
             window.scheduleReply = scheduleReply;
             window.showNotification = showNotification;
             // 实时访问器：数组在 loadData / clearAllData 时会整体重新赋值，快照会过时，功能模块需要读到最新的
             Object.defineProperty(window, 'customReplies', { get: () => customReplies, configurable: true });
             Object.defineProperty(window, 'kaomojiReplies', { get: () => kaomojiReplies, configurable: true });
             Object.defineProperty(window, 'emojiReplies', { get: () => emojiReplies, configurable: true });
-            window.memeReplies = memeReplies;
+            /* 表情库也必须是「活引用」：自愈/备份恢复模块过去写的是 window.myStickerLibrary 这个幻影属性，
+               写完就丢，看起来像表情包被清空。这里用 getter/setter 直通闭包变量。 */
+            try {
+                Object.defineProperty(window, 'memeReplies', {
+                    get: function () { return memeReplies; },
+                    set: function (v) { if (Array.isArray(v)) memeReplies = v; },
+                    configurable: true
+                });
+                Object.defineProperty(window, 'stickerLibrary', {
+                    get: function () { return stickerLibrary; },
+                    set: function (v) { if (Array.isArray(v)) stickerLibrary = v; },
+                    configurable: true
+                });
+                Object.defineProperty(window, 'myStickerLibrary', {
+                    get: function () { return myStickerLibrary; },
+                    set: function (v) { if (Array.isArray(v)) myStickerLibrary = v; },
+                    configurable: true
+                });
+            } catch (e) { window.memeReplies = memeReplies; }
             window.checkinReplies = checkinReplies;
             window.renderReplyList = renderReplyList;
             Object.defineProperty(window, 'momentPosts', { get: () => momentPosts, configurable: true });
