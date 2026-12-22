@@ -6962,7 +6962,7 @@ html[data-theme="dark"] #companyModal .comp-mask { background: rgba(0, 0, 0, 0.4
         <div class="modal-buttons"><button class="modal-btn modal-btn-secondary" id="surveyCloseBtn">关闭</button></div>
     </div></div>
     <!-- 问卷创建 -->
-    <div class="modal survey-modal" id="surveyBuilderModal"><div class="modal-content" style="max-width:560px;max-height:90vh;"><div class="modal-title"><i class="fas fa-edit"></i><span id="surveyBuilderTitle">创建/编辑问卷</span></div><div style="margin-bottom:10px;"><input type="text" id="surveyBuilderName" placeholder="问卷名称" style="width:100%;padding:6px 10px;border:1px solid var(--border-color);border-radius:6px;background:var(--primary-bg);color:var(--text-primary);font-family:var(--font-family);"></div><div class="survey-builder" id="surveyBuilderQuestions"></div><button class="modal-btn modal-btn-secondary" id="surveyAddQuestionBtn" style="width:100%;margin:6px 0;"><i class="fas fa-plus"></i> 添加问题</button><div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;"><button class="modal-btn modal-btn-secondary" id="surveyBuilderCancel">取消</button><button class="modal-btn modal-btn-primary" id="surveyBuilderSave" style="flex:1;">保存问卷</button><button class="modal-btn modal-btn-primary" id="surveyBuilderSend" style="flex:1;background:#4A90E2;">发起问卷</button></div><div style="margin-top:10px;display:flex;align-items:center;gap:6px;padding:6px 10px;background:var(--primary-bg);border-radius:8px;"><label style="font-size:12px;color:var(--text-secondary);cursor:pointer;">开启梦角点评</label><input type="checkbox" id="surveyBuilderCommentToggle" style="accent-color:var(--accent-color);width:16px;height:16px;cursor:pointer;"></div></div></div>
+    <div class="modal survey-modal" id="surveyBuilderModal"><div class="modal-content" style="max-width:560px;max-height:90vh;"><div class="modal-title"><i class="fas fa-edit"></i><span id="surveyBuilderTitle">创建/编辑问卷</span></div><div style="margin-bottom:10px;"><input type="text" id="surveyBuilderName" placeholder="问卷名称" style="width:100%;padding:6px 10px;border:1px solid var(--border-color);border-radius:6px;background:var(--primary-bg);color:var(--text-primary);font-family:var(--font-family);"></div><div class="survey-builder" id="surveyBuilderQuestions"></div><button class="modal-btn modal-btn-secondary" id="surveyAddQuestionBtn" style="width:100%;margin:6px 0;"><i class="fas fa-plus"></i> 添加问题</button><div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;"><button class="modal-btn modal-btn-secondary" id="surveyBuilderCancel">取消</button><button class="modal-btn modal-btn-primary" id="surveyBuilderSave" style="flex:1;">保存问卷</button><button class="modal-btn modal-btn-primary" id="surveyBuilderSend" style="flex:1;background:#4A90E2;">发起问卷</button></div><div style="margin-top:10px;display:flex;align-items:center;gap:6px;padding:6px 10px;background:var(--primary-bg);border-radius:8px;"><label style="font-size:12px;color:var(--text-secondary);cursor:pointer;">开启梦角点评</label><input type="checkbox" id="surveyBuilderCommentToggle" checked style="accent-color:var(--accent-color);width:16px;height:16px;cursor:pointer;"></div></div></div>
     <!-- 问卷逐题互评 -->
     <div class="modal survey-modal" id="surveyFlowModal"><div class="modal-content" style="max-width:560px;max-height:90vh;"><div class="modal-title"><i class="fas fa-pen"></i><span id="surveyFlowTitle">问卷互评</span></div><div id="surveyFlowContent" style="max-height:60vh;overflow-y:auto;"></div><div class="modal-buttons" id="surveyFlowButtons"><button class="modal-btn modal-btn-secondary" id="surveyFlowCancel">取消</button></div></div></div>
     <!-- 问卷历史已合并进问卷主面板 -->
@@ -8197,7 +8197,17 @@ html[data-theme="dark"] #companyModal .comp-mask { background: rgba(0, 0, 0, 0.4
                                 m: (typeof myStickerLibrary !== 'undefined' && myStickerLibrary) || null,
                                 at: Date.now()
                             };
-                            window.localStorage.setItem(getStorageKey('imgBackup'), JSON.stringify(__imgBak));
+                            // 表情太多时跳过这份备份（它塞不进 localStorage，硬 stringify 只会白白吃内存）
+                            let __ibMass = 0;
+                            try {
+                                [__imgBak.k, __imgBak.m].forEach(function(arr) {
+                                    if (!Array.isArray(arr)) return;
+                                    for (let __bi = 0; __bi < arr.length; __bi++) if (typeof arr[__bi] === 'string') __ibMass += arr[__bi].length;
+                                });
+                            } catch (e) {}
+                            if (__ibMass <= 2.5 * 1024 * 1024) {
+                                window.localStorage.setItem(getStorageKey('imgBackup'), JSON.stringify(__imgBak));
+                            }
                             }
                         } catch (e) {}
                         const __mirNow = Date.now();
@@ -8205,7 +8215,35 @@ html[data-theme="dark"] #companyModal .comp-mask { background: rgba(0, 0, 0, 0.4
                         const __mirSkip = !__mirForce && (__mirNow - lastMirrorAt < 4000);   // 节流：图片在 IndexedDB，镜子只是保险
                         if (!__mirSkip) lastMirrorAt = __mirNow;
                         try {
-                            if (!__mirSkip) window.localStorage.setItem(__mk, JSON.stringify(data));
+                            if (!__mirSkip) {
+                                // 估算图片总字符数（base64 很占体积）
+                                let __imgMass = 0;
+                                try {
+                                    for (let __mi = 0; __mi < messages.length; __mi++) {
+                                        const __mm = messages[__mi];
+                                        if (__mm && typeof __mm.image === 'string') __imgMass += __mm.image.length;
+                                    }
+                                    [stickerLibrary, myStickerLibrary, memeReplies].forEach(function(arr) {
+                                        if (!Array.isArray(arr)) return;
+                                        for (let __si = 0; __si < arr.length; __si++) if (typeof arr[__si] === 'string') __imgMass += arr[__si].length;
+                                    });
+                                } catch (e) {}
+                                // 图片太多时直接写「去掉消息图片的精简镜像」：避免每次保存都把几十 MB 的对象 JSON.stringify 一遍（iOS 上很容易内存爆掉/闪退）
+                                if (__imgMass > 2.5 * 1024 * 1024) {
+                                    const __slim = Object.assign({}, data);
+                                    __slim._trimmed = 1;
+                                    __slim._imgTrimmed = 1;
+                                    __slim.messages = (Array.isArray(data.messages) ? data.messages : []).map(function(m) {
+                                        if (!m || typeof m.image !== 'string' || !m.image) return m;
+                                        const c = Object.assign({}, m);
+                                        c.image = '';
+                                        return c;
+                                    });
+                                    try { window.localStorage.setItem(__mk, JSON.stringify(__slim)); } catch (e) {}
+                                } else {
+                                    window.localStorage.setItem(__mk, JSON.stringify(data));
+                                }
+                            }
                         } catch (e) {
                             try {
                                 var light = Object.assign({}, data);
@@ -8288,7 +8326,10 @@ html[data-theme="dark"] #companyModal .comp-mask { background: rgba(0, 0, 0, 0.4
                     // 2) localStorage：放不下就按「保留最新的」逐级降级
                     try {
                         const k = __dedupeList(payload.k), m = __dedupeList(payload.m), r = __dedupeList(payload.r);
-                        const caps = [0, 60, 30, 12, 4];
+                        // 表情多的时候别拿全量去试（stringify 一个几 MB 的数组纯属浪费内存）
+                        let __smass = 0;
+                        [k, m, r].forEach(function(arr) { for (let __qi = 0; __qi < arr.length; __qi++) if (typeof arr[__qi] === 'string') __smass += arr[__qi].length; });
+                        const caps = __smass > 1500000 ? [30, 12, 4] : [0, 60, 30, 12, 4];
                         const cut = function (arr, cap) { return (cap > 0 && arr.length > cap) ? arr.slice(arr.length - cap) : arr; };
                         for (let ci = 0; ci < caps.length; ci++) {
                             const cap = caps[ci];
@@ -8371,7 +8412,12 @@ html[data-theme="dark"] #companyModal .comp-mask { background: rgba(0, 0, 0, 0.4
                         data = mirror;
                     }
                     // 被裁剪过的镜像：消息一律以主存储为准，避免历史被截断成 40 条
-                    try { if (data && data._trimmed && primary && Array.isArray(primary.messages) && primary.messages.length > ((data.messages || []).length)) data.messages = primary.messages; } catch (e) {}
+                    try {
+                        if (data && data._trimmed && primary && Array.isArray(primary.messages) &&
+                            primary.messages.length >= ((data.messages || []).length)) {
+                            data.messages = primary.messages;   // 镜像被裁剪过（消息不全或无图）：以主存储为准
+                        }
+                    } catch (e) {}
                     // ===== 关键：图片类字段合并 =====
                 // 配额不足时会写入"轻量镜像"（不含图片）。它可能比主存储新，
                 // 如果直接采用就会把头像/背景图覆盖成空 —— 这里逐字段取"有图的一侧"。
@@ -11588,41 +11634,48 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                 }, 1500 + Math.random() * 2000);
             }
 
-            function compressCheckinPhoto(dataUrl, cb) {
-                try {
-                    const img = new Image();
-                    img.onload = () => {
-                        try {
-                            const maxSide = 1600;
-                            const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
-                            if (!w || !h) { cb(dataUrl); return; }
-                            const k = Math.min(1, maxSide / Math.max(w, h));
-                            if (k >= 1 && dataUrl.length < 700000) { cb(dataUrl); return; }
-                            const cv = document.createElement('canvas');
-                            cv.width = Math.max(1, Math.round(w * k));
-                            cv.height = Math.max(1, Math.round(h * k));
-                            cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-                            const out = cv.toDataURL('image/jpeg', 0.85);
-                            cb(out && out.length < dataUrl.length ? out : dataUrl);
-                        } catch (e) { cb(dataUrl); }
-                    };
-                    img.onerror = () => cb(dataUrl);
-                    img.src = dataUrl;
-                } catch (e) { cb(dataUrl); }
-            }
-
+            /* 照片查岗的图片处理：优先 createImageBitmap（浏览器内部解码、不把整张原图 base64 悬在内存里）
+               再缩到最长边 1280 的 JPEG；不支持/失败就退回直接读 dataURL。
+               以前用 <img> + canvas 解码大图，正是本文件别处明确标注过的「iOS 上反复解码大图会崩页面进程」的写法。 */
             function readPhotoCheckinFile(file) {
                 try {
                     if (!file) return;
                     if (file.size > MAX_IMAGE_SIZE) { showNotification('图片不能超过10MB', 'error'); return; }
-                    const reader = new FileReader();
-                    reader.onload = (ev) => {
-                        const raw = ev.target.result;
-                        try { compressCheckinPhoto(raw, submitPhotoCheckin); } catch (e) { submitPhotoCheckin(raw); }
+                    const fallback = function() {
+                        try {
+                            const reader = new FileReader();
+                            reader.onload = (ev) => submitPhotoCheckin(ev.target.result);
+                            reader.onerror = () => showNotification('照片读取失败，请重试', 'error');
+                            reader.readAsDataURL(file);
+                        } catch (e) {}
                     };
-                    reader.onerror = () => showNotification('照片读取失败，请重试', 'error');
-                    reader.readAsDataURL(file);
-                } catch (e) {}
+                    if (typeof window.createImageBitmap === 'function' && file.type && file.type.indexOf('image/') === 0) {
+                        createImageBitmap(file).then(function(bmp) {
+                            try {
+                                const maxSide = 1280;
+                                const w = bmp.width || 0, h = bmp.height || 0;
+                                if (!w || !h) { try { bmp.close && bmp.close(); } catch (e) {} fallback(); return; }
+                                const k = Math.min(1, maxSide / Math.max(w, h));
+                                const cv = document.createElement('canvas');
+                                cv.width = Math.max(1, Math.round(w * k));
+                                cv.height = Math.max(1, Math.round(h * k));
+                                cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+                                try { bmp.close && bmp.close(); } catch (e) {}
+                                cv.toBlob(function(blob) {
+                                    if (!blob) { fallback(); return; }
+                                    try {
+                                        const reader = new FileReader();
+                                        reader.onload = (ev) => submitPhotoCheckin(ev.target.result);
+                                        reader.onerror = fallback;
+                                        reader.readAsDataURL(blob);
+                                    } catch (e) { fallback(); }
+                                }, 'image/jpeg', 0.8);
+                            } catch (e) { try { bmp.close && bmp.close(); } catch (x) {} fallback(); }
+                        }).catch(fallback);
+                    } else {
+                        fallback();
+                    }
+                } catch (e) { showNotification('照片处理失败，请重试', 'error'); }
             }
 
             /* 频率随机：6–20 分钟一次，50% 真发起；只在 App 可见、没被拉黑、没在通话/其它查岗时触发 */
@@ -12240,6 +12293,9 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                     const idx = Math.floor(Math.random() * surveys.length);
                     const survey = surveys[idx];
                     if (!survey || !Array.isArray(survey.questions) || !survey.questions.length) return false;
+                    // 梦角发起的问卷一定要有点评环节（否则「让用户填」就变成只有答题流程）
+                    survey.enableComment = true;
+                    try { saveData(); } catch (e) {}
                     const mode = Math.random() < 0.55 ? 'both' : 'me_only';   // 梦角自己选：一起填 / 让你单独填
                     const partner = settings.partnerName || '梦角';
                     addMessage({ sender: 'system', text: partner + ' 发起了一份问卷「' + survey.name + '」', type: 'system' });
@@ -12271,6 +12327,8 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
                 // 确保 enableComment 默认 true
                 if (survey.enableComment === undefined) survey.enableComment = true;
                 const useMode = (mode === 'me_only' || mode === 'partner_only') ? mode : 'both';
+                // 「让对方单独填」/「梦角发起」这两种流程本来就要逐题点评，关掉点评就等于只剩答题
+                if (useMode !== 'both' && survey.enableComment === false) { survey.enableComment = true; try { saveData(); } catch (e) {} }
                 currentFillData = {
                     surveyId: idx,
                     userAnswers: {},
@@ -15666,7 +15724,7 @@ try { if (window.mm2Show) window.mm2Show(true); } catch (e) {} }
      * 0. 常量与状态
      * ============================================================ */
     var VER = '1.0.0';
-    var MEM_LIMIT = 2000;              // 内存窗口：只保留最近 600 条（可改这个常量）
+    var MEM_LIMIT = 500;               // 内存窗口：只保留最近 500 条（原来 2000，带图片时内存太大，iOS 容易崩）
     var CHUNK_SIZE = 300;             // 每块 300 条
     var MIN_SLICE = 20;               // 体积保护时单块最少条数
     var MAX_CHUNK_BYTES = 8 * 1024 * 1024;   // 单块估算体积上限（含图片），超了就缩块
