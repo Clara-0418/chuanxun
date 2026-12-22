@@ -8478,6 +8478,8 @@ html[data-theme="dark"] #companyModal .comp-mask { background: rgba(0, 0, 0, 0.4
                         if (Array.isArray(data.stickerLibrary)) stickerLibrary = data.stickerLibrary;
                         if (Array.isArray(data.myStickerLibrary)) myStickerLibrary = data.myStickerLibrary;
                     try {
+                        // 去重：和梦角表情包（memeReplies）重复的只存一份（存在 memeReplies 里），
+                        // 「我的表情」展示时会自动并集显示（见 renderComboContent）
                         var __mjLib = Array.isArray(data.memeReplies) ? data.memeReplies : [];
                         if (!Array.isArray(myStickerLibrary)) myStickerLibrary = [];
                         var __seen = {}, __uniq = [];
@@ -10374,15 +10376,27 @@ window.partnerMaybeReact = partnerMaybeReact;
                     return;
                 }
                 if (tab === 'my-sticker') {
-                    if (myStickerLibrary.length === 0) { area.innerHTML =
+                    // 「我的表情」= 我的表情 + 梦角的表情包（同步显示，去重；存储上共用一份，不重复保存）
+                    const __view = [], __vseen = {};
+                    try {
+                        (myStickerLibrary || []).forEach(function(src) {
+                            if (typeof src === 'string' && src && !__vseen[src]) { __vseen[src] = 1; __view.push(src); }
+                        });
+                        (memeReplies || []).forEach(function(src) {
+                            if (typeof src === 'string' && (src.indexOf('data:') === 0 || src.indexOf('http') === 0) && !__vseen[src]) {
+                                __vseen[src] = 1; __view.push(src);
+                            }
+                        });
+                    } catch (e) {}
+                    if (__view.length === 0) { area.innerHTML =
                             '<div class="empty-sticker-tip"><i class="fas fa-user-circle"></i>还没有我的表情，点击 + 添加</div>'; return; }
                     const grid = document.createElement('div');
                     grid.className = 'sticker-grid-view';
-                    myStickerLibrary.forEach((src, idx) => {
+                    __view.forEach((src) => {
                         const item = document.createElement('div');
                         item.className = 'sticker-grid-item';
                         item.innerHTML =
-                            `<img src="${escapeHtml(src)}" loading="lazy" decoding="async"><div class="sticker-delete-btn" data-idx="${idx}" title="删除"><i class="fas fa-times"></i></div>`;
+                            `<img src="${escapeHtml(src)}" loading="lazy" decoding="async"><div class="sticker-delete-btn" title="删除"><i class="fas fa-times"></i></div>`;
                         // 表情包要连点两次才发出，避免误触（第一次选中并提示）
 // 整块磁贴都能点：原来只绑在 img 上，点到边缘不算点击，会多出一次操作
 item.addEventListener('click', function(e) {
@@ -10390,21 +10404,20 @@ if (e.target.closest('.sticker-delete-btn')) return;
 e.stopPropagation();
 stickerTapToSend(src, item);
 });
-                        item.querySelector('.sticker-delete-btn').addEventListener('click', async function(
-                        e) { e.stopPropagation(); if (await iosConfirm('删除这个表情？', { okText: '删除', destructive: true })) { myStickerLibrary
-                                    .splice(idx, 1);
+                        const delOne = async function(e) {
+                            if (e) { e.stopPropagation(); e.preventDefault(); }
+                            const inMeme = Array.isArray(memeReplies) && memeReplies.indexOf(src) >= 0;
+                            const msg = inMeme ? '删除这个表情？（梦角表情包里的同一张也会一起删掉）' : '删除这个表情？';
+                            if (await iosConfirm(msg, { okText: '删除', destructive: true })) {
+                                try { myStickerLibrary = (myStickerLibrary || []).filter(function(x) { return x !== src; }); } catch (x) {}
+                                try { if (inMeme) memeReplies = memeReplies.filter(function(x) { return x !== src; }); } catch (x) {}
                                 saveData();
                                 renderComboContent('my-sticker');
-                                showNotification('已删除', 'success'); } });
-                        item.querySelector('.sticker-delete-btn').addEventListener('touchend',
-                        async function(e) {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            if (await iosConfirm('删除这个表情？', { okText: '删除', destructive: true })) { myStickerLibrary.splice(idx, 1);
-                                saveData();
-                                renderComboContent('my-sticker');
-                                showNotification('已删除', 'success'); }
-                        });
+                                showNotification('已删除', 'success');
+                            }
+                        };
+                        item.querySelector('.sticker-delete-btn').addEventListener('click', delOne);
+                        item.querySelector('.sticker-delete-btn').addEventListener('touchend', delOne);
                         grid.appendChild(item);
                     });
                     area.appendChild(grid);
@@ -29223,32 +29236,10 @@ window.avatarLibDebug = { swap: force => avlMaybeSwap(force), data: () => avlDat
 </script></script>
 <script>
 (function () {
-    window.__mjSyncStickers = function () {
-        try {
-            if (!window.localforage || !window.localforage.setItem) return 0;
-            if (window.localforage.__mjWrapped) return 0;
-            var orig = window.localforage.setItem.bind(window.localforage);
-            window.localforage.__mjWrapped = true;
-            var totalAdded = 0;
-            window.localforage.setItem = function (k, v) {
-                try {
-                    if (k === 'CHAT_APP_V13_appData' && v && typeof v === 'object') {
-                        var mj = Array.isArray(window.memeReplies) ? window.memeReplies : [];
-                        var mine = Array.isArray(v.myStickerLibrary) ? v.myStickerLibrary.slice() : [];
-                        var have = {};
-                        mine.forEach(function (x) { if (typeof x === 'string') have[x] = 1; });
-                        var added = 0;
-                        mj.forEach(function (x) {
-                            if (typeof x === 'string' && x.indexOf('data:') === 0 && !have[x]) { mine.push(x); have[x] = 1; added++; }
-                        });
-                        if (added) { v.myStickerLibrary = mine; totalAdded += added; }
-                    }
-                } catch (e) {}
-                return orig(k, v);
-            };
-            return totalAdded;
-        } catch (e) { return 0; }
-    };
+    // 已停用：以前这里在保存时把 memeReplies 复制进 myStickerLibrary，造成同一张图存两份，
+    // 下次加载又去重扔掉 → 表现为「梦角表情库没同步到我的表情」。
+    // 现在「我的表情」渲染时自动并集显示（见 renderComboContent），存储只保留一份。
+    window.__mjSyncStickers = function () { return 0; };
     window.__mjSyncStickers();
     [1500, 4000, 8000, 15000].forEach(function (t) {
         setTimeout(function () {
